@@ -1,0 +1,6 @@
+{
+  "identifier": "main",
+  "description": "Local player window with event access",
+  "windows": ["main"],
+  "permissions": ["core:event:default"]
+}

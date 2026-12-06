@@ -1,0 +1,20 @@
+# Local toolchains and dependencies
+/.tooling/
+node_modules/
+
+# Generated build output
+/target/
+/src-tauri/target/
+/src-tauri/gen/
+/plugins/*.wasm
+__pycache__/
+
+# Local settings, logs, and shortcuts
+.env
+.env.*
+!.env.example
+*.log
+Thumbs.db
+.DS_Store
+/Bitstream.lnk
+/Bitstream.desktop

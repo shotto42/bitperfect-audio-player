@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Bitstream Plugin</title>
+  <link rel="icon" href="icon.png">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="plugin-window.js"></script>
+</head>
+<body class="plugin-window">
+  <main class="plugin-window-main" aria-labelledby="plugin-name">
+    <header class="plugin-window-heading">
+      <div>
+        <h1 id="plugin-name">Loading plugin…</h1>
+        <p id="plugin-details"></p>
+      </div>
+      <p class="plugin-window-status" id="plugin-window-status" hidden>
+        <span class="signal-dot" aria-hidden="true"></span>
+        <span id="plugin-window-state"></span>
+      </p>
+    </header>
+    <div id="plugin-interface"></div>
+    <p class="plugin-error" id="plugin-error" role="status" hidden></p>
+    <p class="plugin-error" id="plugin-window-error" role="status" hidden></p>
+  </main>
+</body>
+</html>

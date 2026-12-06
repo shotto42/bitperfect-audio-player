@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#18191e">
+  <title>Bitstream</title>
+  <link rel="icon" href="icon.png">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+      <span>Bitstream</span>
+    </div>
+    <div class="header-actions">
+      <button class="button secondary" id="plugins-button" aria-controls="player-view plugin-view" data-icon="sliders"><span id="view-toggle-label">Plugins</span><span id="plugin-count" class="count-badge" hidden></span></button>
+      <button class="button primary" id="add-files" data-icon="plus">Add files</button>
+    </div>
+  </header>
+
+  <main class="workspace" id="player-view">
+    <section class="track-panel" aria-labelledby="now-playing">
+      <h2 class="eyebrow" id="now-playing">Now playing</h2>
+      <div class="artwork" id="artwork">
+        <div class="record" aria-hidden="true"><div class="record-label"></div></div>
+        <img id="cover" alt="Cover art" hidden>
+      </div>
+      <div class="track-heading">
+        <h1 id="track-title">Nothing playing</h1>
+        <p id="track-artist">Add a track to get started</p>
+        <p id="track-album" hidden></p>
+      </div>
+      <dl class="track-format" id="track-format">
+        <div><dt>Format</dt><dd id="track-codec">—</dd></div>
+        <div><dt>Sample rate</dt><dd id="track-rate">—</dd></div>
+        <div><dt>Bit depth</dt><dd id="track-depth">—</dd></div>
+      </dl>
+      <section class="output" aria-labelledby="output-title">
+        <div class="output-heading">
+          <h2 class="eyebrow" id="output-title">Audio output</h2>
+          <button type="button" class="icon-button refresh" id="refresh-devices" aria-label="Refresh audio devices" title="Refresh audio devices" data-icon="refresh"></button>
+        </div>
+        <div class="dsd-output">
+          <label for="device">Output device</label>
+          <div class="output-select">
+            <select id="device">
+              <optgroup id="system-devices" label="System audio">
+                <option value="system:">System default</option>
+              </optgroup>
+              <optgroup id="asio-devices" label="ASIO" hidden></optgroup>
+            </select>
+            <span data-icon="chevron" aria-hidden="true"></span>
+          </div>
+          <button type="button" class="button secondary asio-settings" id="asio-settings" hidden>ASIO settings</button>
+        </div>
+        <div class="dsd-output">
+          <label for="dsd-mode">DSD playback</label>
+          <div class="dsd-selectors">
+            <div class="output-select">
+              <select id="dsd-mode">
+                <option value="pcm">Convert to PCM</option>
+                <option value="dop">DoP (DSD over PCM)</option>
+                <option value="native" hidden>Native DSD (ASIO)</option>
+              </select>
+              <span data-icon="chevron" aria-hidden="true"></span>
+            </div>
+            <div class="output-select" id="dsd-pcm-output">
+              <select id="dsd-pcm-rate" aria-label="PCM sample rate">
+                <option value="44100">44.1 kHz</option>
+                <option value="48000">48 kHz</option>
+                <option value="88200">88.2 kHz</option>
+                <option value="96000" selected>96 kHz</option>
+                <option value="176400">176.4 kHz</option>
+                <option value="192000">192 kHz</option>
+              </select>
+              <span data-icon="chevron" aria-hidden="true"></span>
+            </div>
+          </div>
+        </div>
+        <div class="signal" id="signal" aria-live="polite">
+          <span class="signal-dot"></span>
+          <span id="signal-label">Output idle</span>
+          <span class="signal-backend" id="signal-backend"></span>
+        </div>
+        <p class="signal-detail" id="signal-detail" hidden></p>
+      </section>
+    </section>
+
+    <section class="queue-panel" aria-labelledby="queue-title">
+      <header class="queue-heading">
+        <div>
+          <h2 id="queue-title">Play queue</h2>
+          <p id="queue-count" aria-live="polite">0 tracks</p>
+        </div>
+        <button class="icon-button clear" id="clear-queue" title="Clear queue" aria-label="Clear queue" data-icon="trash" disabled></button>
+      </header>
+      <div class="queue-scroll" id="queue-scroll" hidden>
+        <div class="queue-columns" aria-hidden="true"><span></span><span>Track</span><span>Format</span><span>Time</span><span></span></div>
+        <ol class="queue-list" id="queue-list" aria-label="Tracks in play order"></ol>
+      </div>
+      <div class="empty-queue" id="empty-queue">
+        <div class="empty-icon" data-icon="music" aria-hidden="true"></div>
+        <h3>Drop audio files or folders here</h3>
+        <p>Files are added alphabetically. Drag tracks to change the play order.</p>
+        <button class="button secondary" id="browse-files" data-icon="folder">Browse files</button>
+        <p class="formats" id="formats">FLAC · <span id="m4a-format">M4A (ALAC)</span> · WAV · AIFF · MP3 · Ogg Vorbis</p>
+      </div>
+    </section>
+
+  </main>
+
+  <main class="plugin-workspace" id="plugin-view" aria-labelledby="plugins-title" hidden>
+    <header class="plugin-workspace-heading">
+      <h1 id="plugins-title" tabindex="-1">Plugins</h1>
+      <p>Drag plugins into the chain or drag to reorder. Double-click an entry to open its controls.</p>
+    </header>
+    <div class="plugin-lanes">
+      <section class="plugin-lane" aria-labelledby="library-title">
+        <header class="plugin-lane-heading">
+          <h2 id="library-title">Available plugins</h2>
+          <p class="plugin-directory" id="plugin-directory" hidden></p>
+        </header>
+        <div class="plugin-lane-scroll">
+          <p class="plugin-catalog-errors" id="plugin-catalog-errors" role="status" hidden></p>
+          <ul class="plugin-entries" id="available-plugins"></ul>
+          <p class="plugin-empty" id="plugin-empty">No compatible <code>.wasm</code> plugins in this folder.</p>
+        </div>
+      </section>
+      <section class="plugin-lane" aria-labelledby="chain-title">
+        <header class="plugin-lane-heading">
+          <h2 id="chain-title">Active plugins</h2>
+          <span class="chain-direction">Top to bottom <span aria-hidden="true">↓</span></span>
+        </header>
+        <div class="plugin-lane-scroll chain-scroll" id="chain-scroll">
+          <div class="chain-endpoint"><span data-icon="signal" aria-hidden="true"></span>PCM input</div>
+          <ol class="plugin-entries" id="active-plugins" aria-label="Plugin processing order"></ol>
+          <p class="chain-empty" id="chain-empty">Drop a plugin here</p>
+          <div class="chain-endpoint chain-output" id="chain-output"><span data-icon="speaker" aria-hidden="true"></span>Audio output</div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="transport">
+    <div class="progress-row">
+      <time id="elapsed">0:00</time>
+      <input id="seek" type="range" min="0" max="1" step="0.05" value="0" aria-label="Playback position" disabled>
+      <time id="duration">0:00</time>
+    </div>
+    <div class="transport-row">
+      <div class="transport-track"><strong id="footer-title">No track selected</strong><span id="footer-artist"></span></div>
+      <div class="transport-buttons" aria-label="Playback controls">
+        <button class="icon-button skip" id="previous" data-icon="previous" aria-label="Previous track" disabled></button>
+        <button class="icon-button play" id="play" data-icon="play" aria-label="Play" disabled></button>
+        <button class="icon-button skip" id="next" data-icon="next" aria-label="Next track" disabled></button>
+      </div>
+      <div class="transport-side"><button class="icon-button" id="stop" data-icon="stop" aria-label="Stop" disabled></button></div>
+    </div>
+  </footer>
+
+  <dialog class="plugin-dialog" id="plugin-dialog" aria-labelledby="plugin-dialog-title">
+    <header class="plugin-dialog-heading">
+      <div><h2 id="plugin-dialog-title"></h2><p id="plugin-dialog-kind"></p></div>
+      <form method="dialog"><button class="icon-button" data-icon="close" aria-label="Close plugin controls"></button></form>
+    </header>
+    <div id="plugin-interface"></div>
+    <p class="plugin-error" id="plugin-error" hidden></p>
+    <button class="button secondary" id="activate-preview" data-icon="plus">Activate</button>
+  </dialog>
+
+  <div class="drop-overlay" id="drop-overlay" hidden><div data-icon="plus">Drop files or folders to add them</div></div>
+  <div class="notification" id="notification" hidden>
+    <div id="notice-text" role="status"></div>
+    <button class="icon-button" id="dismiss-notice" data-icon="close" aria-label="Dismiss message"></button>
+  </div>
+</body>
+</html>
