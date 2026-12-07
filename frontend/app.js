@@ -118,7 +118,9 @@ function selectTrack(track) {
   state.current = track;
   $("cover").hidden = true;
   $("cover").removeAttribute("src");
-  text($("track-title"), track?.title || "Nothing playing");
+  const title = $("track-title");
+  text(title, track?.title || "Nothing playing");
+  title.classList.toggle("has-track", Boolean(track));
   text($("track-artist"), track ? (track.artist || track.filename) : "Add a track to get started");
   text($("track-album"), track?.album || "");
   $("track-album").hidden = !track?.album;

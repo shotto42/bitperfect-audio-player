@@ -1,4 +1,10 @@
-use std::{fs::File, io::Read, path::Path, sync::Arc};
+use std::{
+    fs::File,
+    io::Read,
+    ops::Range,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -25,6 +31,10 @@ const MAX_CHANNELS: usize = 32;
 const MAX_MODULE_BYTES: u64 = 512 * 1024;
 const MAX_MEMORY: usize = 4 * 1024 * 1024;
 const MAX_UI_ITEMS: usize = 8;
+const QUARTER_DB_HISTOGRAM_BINS: usize = 254;
+const HALF_DB_HISTOGRAM_BINS: usize = 128;
+const WHOLE_DB_HISTOGRAM_BINS: usize = 65;
+type PeakBin = [u32; 4];
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,6 +69,8 @@ struct Panel {
     scope: bool,
     #[serde(default)]
     spectrum: bool,
+    #[serde(default, rename = "truePeak")]
+    true_peak: bool,
     #[serde(default)]
     meters: Vec<Meter>,
     #[serde(default)]
@@ -81,6 +93,13 @@ pub struct PluginView {
     spectrum_channels: bool,
     #[serde(skip)]
     spectrum_data: Option<Arc<SpectrumFrame>>,
+    pub true_peak: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    peak_histogram_bins: Option<usize>,
+    #[serde(skip)]
+    peak_histogram: Option<Arc<Vec<PeakBin>>>,
+    #[serde(skip)]
+    peak_levels: Option<Arc<Mutex<PeakLevels>>>,
     meters: Vec<Meter>,
     controls: Vec<Control>,
 }
@@ -89,6 +108,57 @@ pub struct PluginView {
 impl PluginView {
     pub fn spectrum_frame(&self) -> Option<SpectrumFrame> {
         self.spectrum_data.as_deref().cloned()
+    }
+
+    pub fn peak_histogram(&self) -> Option<Vec<PeakBin>> {
+        self.peak_histogram.as_deref().cloned()
+    }
+
+    pub fn take_peak_levels(&self, playing: bool) -> Option<PeakLevelsFrame> {
+        let mut levels = self
+            .peak_levels
+            .as_ref()?
+            .lock()
+            .expect("peak levels mutex");
+        Some(PeakLevelsFrame {
+            generation: levels.generation,
+            playing,
+            levels: levels.take(),
+        })
+    }
+}
+
+#[cfg(feature = "desktop")]
+#[derive(Serialize)]
+pub struct PeakLevelsFrame {
+    generation: u32,
+    playing: bool,
+    levels: Option<[f32; 4]>,
+}
+
+#[derive(Default)]
+struct PeakLevels {
+    generation: u32,
+    pending: Option<[f32; 4]>,
+}
+
+impl PeakLevels {
+    fn record(&mut self, levels: [f32; 4]) {
+        // Keep every block's peak until the window reads it, even when a frame is late.
+        let pending = self.pending.get_or_insert(levels);
+        for (peak, level) in pending.iter_mut().zip(levels) {
+            *peak = peak.max(level);
+        }
+    }
+
+    #[cfg(any(feature = "desktop", test))]
+    fn take(&mut self) -> Option<[f32; 4]> {
+        self.pending.take()
+    }
+
+    fn reset(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.pending = None;
     }
 }
 
@@ -121,6 +191,29 @@ struct PluginInstance {
     reset: Option<TypedFunc<(), ()>>,
     scope: Option<ScopeBuffer>,
     spectrum: Option<Spectrum>,
+    true_peak: Option<TruePeak>,
+}
+
+struct TruePeak {
+    histogram: Range<usize>,
+    finish: TypedFunc<(), ()>,
+}
+
+impl TruePeak {
+    fn publish(&self, memory: &[u8], view: &mut PluginView) {
+        let (bins, _) = memory[self.histogram.clone()].as_chunks::<16>();
+        let bins = bins.iter().map(|bin| {
+            std::array::from_fn(|channel| u32::from_le_bytes(bin.as_chunks::<4>().0[channel]))
+        });
+        if let Some(previous) = &view.peak_histogram {
+            if bins.clone().eq(previous.iter().copied()) {
+                return;
+            }
+        } else if bins.clone().all(|bin| bin == [0; 4]) {
+            return;
+        }
+        view.peak_histogram = Some(Arc::new(bins.collect()));
+    }
 }
 
 impl PluginDefinition {
@@ -164,8 +257,16 @@ impl PluginDefinition {
             "Too many plugin interface elements"
         );
         ensure!(
-            !(panel.scope && panel.spectrum),
-            "Plugin may declare either a scope or a spectrum"
+            [panel.scope, panel.spectrum, panel.true_peak]
+                .into_iter()
+                .filter(|&chart| chart)
+                .count()
+                <= 1,
+            "Plugin may declare one chart"
+        );
+        ensure!(
+            !panel.true_peak || panel.meters.len() == 8,
+            "True-peak plugins must declare eight meters"
         );
         for meter in &panel.meters {
             ensure!(
@@ -211,6 +312,10 @@ impl PluginDefinition {
             spectrum: panel.spectrum,
             spectrum_channels: false,
             spectrum_data: None,
+            true_peak: panel.true_peak,
+            peak_histogram_bins: None,
+            peak_histogram: None,
+            peak_levels: None,
             meters: panel.meters,
             controls: panel.controls,
         };
@@ -220,6 +325,9 @@ impl PluginDefinition {
 
     pub fn instantiate(&self) -> Result<Plugin> {
         let mut view = self.view.clone();
+        if view.true_peak {
+            view.peak_levels = Some(Arc::default());
+        }
         let instance = PluginInstance::instantiate(&self.module, &mut view)?;
         let runtime = if view.spectrum {
             Runtime::Spectrum(SpectrumWorker::spawn(instance, view.clone())?)
@@ -344,6 +452,37 @@ impl PluginInstance {
         } else {
             None
         };
+        let true_peak = if view.true_peak {
+            ensure!(!view.effect, "True-peak plugins must be analyzers");
+            ensure!(reset.is_some(), "True-peak plugins must export reset");
+            let (export, bins) = [
+                ("peak_histogram_quarter_db_ptr", QUARTER_DB_HISTOGRAM_BINS),
+                ("peak_histogram_half_db_ptr", HALF_DB_HISTOGRAM_BINS),
+                ("peak_histogram_ptr", WHOLE_DB_HISTOGRAM_BINS),
+            ]
+            .into_iter()
+            .find(|(name, _)| instance.get_export(&store, name).is_some())
+            .context("True-peak plugins must export a histogram buffer")?;
+            let start = instance
+                .get_typed_func::<(), i32>(&store, export)?
+                .call(&mut store, ())? as u32 as usize;
+            let end = start
+                .checked_add(bins * size_of::<PeakBin>())
+                .context("Invalid peak histogram buffer")?;
+            ensure!(
+                start.is_multiple_of(4)
+                    && end <= memory.data_size(&store)
+                    && (end <= ptr || start >= ptr + BUFFER_BYTES),
+                "Peak histogram must fit in a separate aligned buffer"
+            );
+            view.peak_histogram_bins = Some(bins);
+            Some(TruePeak {
+                histogram: start..end,
+                finish: instance.get_typed_func(&store, "finish")?,
+            })
+        } else {
+            None
+        };
         if let Some(param) = &param {
             for (index, control) in view.controls.iter().enumerate() {
                 store.set_fuel(20_000)?;
@@ -360,6 +499,7 @@ impl PluginInstance {
             reset,
             scope,
             spectrum,
+            true_peak,
         })
     }
 
@@ -395,8 +535,14 @@ impl PluginInstance {
         for (sample, bytes) in input.iter().zip(buffer.as_chunks_mut::<4>().0) {
             bytes.copy_from_slice(&sample.to_le_bytes());
         }
-        self.store.set_fuel(4096 + input.len() as u64 * 240)?;
         let frames = input.len() / channels;
+        let fuel = if self.true_peak.is_some() {
+            // Polyphase stereo reconstruction can do the same work for mono.
+            20_000 + frames as u64 * 1_800
+        } else {
+            4096 + input.len() as u64 * 240
+        };
+        self.store.set_fuel(fuel)?;
         let code = self.process.call(
             &mut self.store,
             (
@@ -410,13 +556,7 @@ impl PluginInstance {
         )?;
         ensure!(code == 0, "Plugin returned error {code}");
 
-        if let Some(meter) = &self.meter {
-            for (index, data) in view.meters.iter_mut().enumerate() {
-                self.store.set_fuel(12_000)?;
-                let value = meter.call(&mut self.store, index as i32)?;
-                data.value = value.is_finite().then_some(value);
-            }
-        }
+        self.read_meters(view)?;
         if let Some(scope) = &mut self.scope {
             scope.capture(self.memory.data(&self.store), frames);
         }
@@ -429,6 +569,33 @@ impl PluginInstance {
                 }
                 word
             }));
+        }
+        Ok(())
+    }
+
+    fn read_meters(&mut self, view: &mut PluginView) -> Result<()> {
+        if let Some(meter) = &self.meter {
+            for (index, data) in view.meters.iter_mut().enumerate() {
+                self.store.set_fuel(12_000)?;
+                let value = meter.call(&mut self.store, index as i32)?;
+                data.value = value.is_finite().then_some(value);
+            }
+        }
+        if let Some(levels) = &view.peak_levels
+            && view.meters[..4].iter().any(|meter| meter.value.is_some())
+        {
+            let values = std::array::from_fn(|index| view.meters[index].value.unwrap_or(-200.0));
+            let mut levels = levels.lock().expect("peak levels mutex");
+            levels.record(values);
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self, view: &mut PluginView) -> Result<()> {
+        if let Some(true_peak) = &self.true_peak {
+            self.store.set_fuel(20_000)?;
+            true_peak.finish.call(&mut self.store, ())?;
+            self.read_meters(view)?;
         }
         Ok(())
     }
@@ -453,6 +620,9 @@ impl Plugin {
                 if let Some(scope) = &instance.scope {
                     scope.publish(&mut self.view.scope_data);
                 }
+                if let Some(true_peak) = &instance.true_peak {
+                    true_peak.publish(instance.memory.data(&instance.store), &mut self.view);
+                }
             }
             Runtime::Spectrum(worker) => {
                 if let Err(error) = worker.publish(&mut self.view) {
@@ -462,6 +632,14 @@ impl Plugin {
             Runtime::Bypassed => (),
         }
         self.view.clone()
+    }
+
+    pub fn finish(&mut self) {
+        if let Runtime::Inline(instance) = &mut self.runtime
+            && let Err(error) = instance.finish(&mut self.view)
+        {
+            self.bypass_after_error(error);
+        }
     }
 
     pub fn set_param(&mut self, index: usize, value: f32) -> Result<()> {
@@ -516,6 +694,10 @@ impl PluginView {
     fn clear_measurements(&mut self) {
         self.scope_data = None;
         self.spectrum_data = None;
+        self.peak_histogram = None;
+        if let Some(levels) = &self.peak_levels {
+            levels.lock().expect("peak levels mutex").reset();
+        }
         for meter in &mut self.meters {
             meter.value = None;
         }
@@ -574,6 +756,257 @@ mod tests {
         depth: 24,
         floating: false,
     };
+
+    fn true_peak_definition() -> PluginDefinition {
+        let module = wat::parse_str(include_str!("../../plugins/true-peak.wat")).unwrap();
+        PluginDefinition::from_bytes(&module, "true-peak").unwrap()
+    }
+
+    #[test]
+    fn true_peak_reconstructs_overloads_at_standard_rates_without_altering_pcm() {
+        let definition = true_peak_definition();
+        for rate in [44_100, 48_000, 88_200, 96_000, 176_400, 192_000] {
+            let format = Format { rate, ..PCM };
+            let frames = rate as usize / 4;
+            let samples: Vec<_> = (0..frames)
+                .flat_map(|frame| {
+                    // A faded Fs/4 sinusoid whose stored samples peak at -0.92 dBFS.
+                    let fade = frame.min(frames - 1 - frame).min(100) as f64 / 100.0;
+                    let sample = ((0.9 * fade * 8_388_608.0) as i32) << 8;
+                    let left = if frame % 4 < 2 { sample } else { -sample };
+                    [left, -left]
+                })
+                .collect();
+            let mut reference = None;
+            for block_frames in [BLOCK_FRAMES, 137] {
+                let mut chain = [definition.instantiate().unwrap()];
+                let mut processed = Vec::new();
+                let mut stage = Vec::new();
+                for block in samples.chunks(block_frames * 2) {
+                    process_chain(&mut chain, block, format, &mut processed, &mut stage);
+                    assert!(processed.is_empty());
+                }
+                let plugin = &mut chain[0];
+                plugin.finish();
+                plugin.finish();
+                let view = plugin.snapshot();
+                assert!(view.error.is_none(), "{:?}", view.error);
+                let value = |index: usize| view.meters[index].value.unwrap();
+                if rate <= 96_000 {
+                    assert!((2.1..2.2).contains(&value(4)), "{rate}: {}", value(4));
+                } else {
+                    assert!((value(4) - 20.0 * 0.9_f32.log10()).abs() < 0.001);
+                }
+                assert_eq!(value(4), value(5));
+                assert_eq!(value(4), value(7));
+                assert_eq!(value(6), -200.0);
+                let histogram = view.peak_histogram.unwrap();
+                let bin = if rate <= 96_000 { 249 } else { 237 };
+                assert_eq!(histogram[bin], [10, 10, 0, 10]);
+                assert_eq!(histogram[0], [0, 0, 10, 0]);
+                if let Some(expected) = &reference {
+                    assert_eq!(&histogram, expected);
+                }
+                reference = Some(histogram);
+            }
+        }
+    }
+
+    #[test]
+    fn true_peak_handles_mono_headroom_silence_and_a_track_shorter_than_filter_delay() {
+        let definition = true_peak_definition();
+        let mut plugin = definition.instantiate().unwrap();
+        let mut independent = definition.instantiate().unwrap();
+        let mut output = Vec::new();
+        let mono = Format {
+            rate: 44_100,
+            channels: 1,
+            mask: 1,
+            depth: 32,
+            floating: true,
+        };
+        let samples = [f32::NAN, f32::INFINITY, 1.5].map(|sample| sample.to_bits() as i32);
+        assert!(plugin.run(&samples, mono, &mut output).is_ok());
+        assert_eq!(plugin.view.meters[0].value, None);
+        plugin.finish();
+        let view = plugin.snapshot();
+        let dbtp = 20.0 * 1.5_f32.log10();
+        for meter in &view.meters[4..7] {
+            assert!((meter.value.unwrap() - dbtp).abs() < 0.001);
+        }
+        assert_eq!(view.meters[7].value, Some(-200.0));
+        assert_eq!(view.peak_histogram.unwrap()[253], [1, 1, 1, 0]);
+        assert!(output.is_empty());
+        assert!(independent.snapshot().peak_histogram.is_none());
+
+        plugin.reset().unwrap();
+        assert!(plugin.snapshot().peak_histogram.is_none());
+        plugin.run(&[0; BLOCK_FRAMES], mono, &mut output).unwrap();
+        assert_eq!(plugin.view.meters[4].value, Some(-200.0));
+        plugin.finish();
+        assert_eq!(plugin.snapshot().peak_histogram.unwrap()[0], [1; 4]);
+    }
+
+    #[test]
+    fn true_peak_histogram_buckets_quarter_db_peaks_on_each_side_of_a_25_ms_boundary() {
+        let definition = true_peak_definition();
+        let mut plugin = definition.instantiate().unwrap();
+        let format = Format {
+            rate: 192_000,
+            depth: 32,
+            floating: true,
+            ..PCM
+        };
+        let window = 4_800;
+        let word = |db: f32| 10.0_f32.powf(db / 20.0).to_bits() as i32;
+        let mut samples = vec![0; (2 * window + 1) * 2];
+        samples[0] = word(-15.0);
+        samples[2 * (window - 1)] = word(-1.875);
+        samples[2 * window] = word(-1.625);
+        samples[2 * window + 2] = word(-12.0);
+        samples[4 * window] = word(0.125);
+        let mut output = Vec::new();
+        for block in samples.chunks(BLOCK_FRAMES * 2) {
+            plugin.run(block, format, &mut output).unwrap();
+        }
+
+        let histogram = plugin.snapshot().peak_histogram.unwrap();
+        assert_eq!(histogram.len(), QUARTER_DB_HISTOGRAM_BINS);
+        assert_eq!(histogram[233][0], 1); // [-2.0, -1.75)
+        assert_eq!(histogram[234][0], 1); // [-1.75, -1.5)
+        assert_eq!(histogram[241][0], 0); // [0, +0.25)
+        assert_eq!(histogram[0][1], 2);
+
+        plugin.finish();
+        let histogram = plugin.snapshot().peak_histogram.unwrap();
+        assert_eq!(histogram[241][0], 1);
+        assert_eq!(histogram.iter().map(|bin| bin[0]).sum::<u32>(), 3);
+    }
+
+    #[test]
+    fn true_peak_histogram_carries_fractional_pcm_frames_between_windows() {
+        let mut plugin = true_peak_definition().instantiate().unwrap();
+        let format = Format {
+            rate: 22_050,
+            ..PCM
+        };
+        // 100 ms of PCM plus the six frames of reconstruction latency.
+        let samples = [0; (2_205 + 6) * 2];
+        let mut output = Vec::new();
+        for block in samples.chunks(BLOCK_FRAMES * 2) {
+            plugin.run(block, format, &mut output).unwrap();
+        }
+        assert_eq!(plugin.snapshot().peak_histogram.unwrap()[0], [4; 4]);
+    }
+
+    #[test]
+    fn true_peak_loader_accepts_the_earlier_histogram_exports() {
+        for (export, count) in [
+            ("peak_histogram_ptr", WHOLE_DB_HISTOGRAM_BINS),
+            ("peak_histogram_half_db_ptr", HALF_DB_HISTOGRAM_BINS),
+        ] {
+            let source = include_str!("../../plugins/true-peak.wat")
+                .replace("peak_histogram_quarter_db_ptr", export);
+            let module = wat::parse_str(source).unwrap();
+            let definition = PluginDefinition::from_bytes(&module, "earlier peak meter").unwrap();
+            assert_eq!(definition.view.peak_histogram_bins, Some(count));
+            let mut plugin = definition.instantiate().unwrap();
+            plugin.run(&[0, 0], PCM, &mut Vec::new()).unwrap();
+            plugin.finish();
+            let histogram = plugin.snapshot().peak_histogram.unwrap();
+            assert_eq!(histogram.len(), count);
+            assert_eq!(histogram[0], [1; 4]);
+        }
+    }
+
+    #[test]
+    fn true_peak_uses_the_extra_interpolation_phases_at_48_khz() {
+        let definition = true_peak_definition();
+        let mut plugin = definition.instantiate().unwrap();
+        let mut output = Vec::new();
+        let samples: Vec<_> = (0..4096)
+            .map(|frame| {
+                let fade = frame.min(4095 - frame).min(1000) as f64 / 1000.0;
+                let angle = std::f64::consts::PI * (f64::from(frame) * 0.5 + 0.0625);
+                ((fade * angle.cos()) as f32).to_bits() as i32
+            })
+            .collect();
+        for (rate, expected) in [(48_000, -0.0205), (96_000, -0.1685)] {
+            let format = Format {
+                rate,
+                channels: 1,
+                mask: 1,
+                depth: 32,
+                floating: true,
+            };
+            for block in samples.chunks(BLOCK_FRAMES) {
+                plugin.run(block, format, &mut output).unwrap();
+            }
+            plugin.finish();
+            assert!((plugin.view.meters[4].value.unwrap() - expected).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn true_peak_live_levels_drop_immediately_and_keep_peaks_between_reads() {
+        let mut plugin = true_peak_definition().instantiate().unwrap();
+        let levels = Arc::clone(plugin.view.peak_levels.as_ref().unwrap());
+        let read = || levels.lock().unwrap().take();
+        let floating = Format {
+            rate: 192_000,
+            depth: 32,
+            floating: true,
+            ..PCM
+        };
+        let mut output = Vec::new();
+        assert!(read().is_none());
+        for stereo in [[1.0_f32, 0.0], [0.0, 0.5], [0.0, 0.0]] {
+            let samples = stereo.map(|value| value.to_bits() as i32);
+            plugin.run(&samples, floating, &mut output).unwrap();
+        }
+        assert_eq!(plugin.view.meters[0].value, Some(-200.0));
+        assert_eq!(plugin.view.meters[4].value, Some(0.0));
+        let displayed = read().unwrap();
+        assert_eq!(displayed[0], 0.0);
+        assert!((displayed[1] + 6.0206).abs() < 0.001);
+        assert!(read().is_none());
+        plugin.run(&[0, 0], floating, &mut output).unwrap();
+        assert_eq!(read(), Some([-200.0; 4]));
+        // Native-rate playback has no filter tail to send as another live reading.
+        plugin.finish();
+        assert!(read().is_none());
+        assert_eq!(plugin.view.meters[0].value, None);
+        assert_eq!(plugin.view.meters[4].value, Some(0.0));
+        plugin.run(&[0, 0], floating, &mut output).unwrap();
+        plugin.reset().unwrap();
+        assert!(read().is_none());
+        assert_eq!(levels.lock().unwrap().generation, 1);
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn true_peak_delivers_an_unread_transient_when_playback_ends() {
+        let mut plugin = true_peak_definition().instantiate().unwrap();
+        let format = Format {
+            rate: 192_000,
+            ..PCM
+        };
+        let mut output = Vec::new();
+        let first = plugin.view.take_peak_levels(true).unwrap();
+        assert!(first.levels.is_none());
+        plugin.run(&[i32::MIN, 0], format, &mut output).unwrap();
+        // Let multiple display intervals pass, then process quieter blocks before EOF.
+        thread::sleep(Duration::from_millis(120));
+        plugin
+            .run(&[0; 2 * BLOCK_FRAMES], format, &mut output)
+            .unwrap();
+        plugin.finish();
+        let frame = plugin.view.take_peak_levels(false).unwrap();
+        assert!(!frame.playing);
+        assert_eq!(frame.levels.unwrap()[0], 0.0);
+        let next = plugin.view.take_peak_levels(false).unwrap();
+        assert!(next.levels.is_none());
+    }
 
     #[test]
     fn chain_processes_in_order_and_repeated_plugins_have_independent_state() {

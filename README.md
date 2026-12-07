@@ -1,6 +1,6 @@
 # Bitstream
 
-Bitstream is an MIT-licensed desktop audio player for Windows 11 and Linux. It plays local PCM and DSD files, supports direct output through WASAPI, ASIO on 64-bit Windows, and ALSA on Linux, and can process PCM through a chain of WebAssembly plugins.
+Bitstream is a GPLv3-licensed desktop audio player for Windows 11 and Linux. It plays local PCM and DSD files, supports direct output through WASAPI, ASIO on 64-bit Windows, and ALSA on Linux, and can process PCM through a chain of WebAssembly plugins.
 
 ## Run from source
 
@@ -32,12 +32,14 @@ With Bitstream closed and builds stopped, run `cargo clean --manifest-path src-t
 
 ## Play music
 
+The main window starts at 1180 × 930 logical pixels. The **Now playing** panel shows the selected track's cover and metadata above the audio output controls, with the track title in bold. At the default width, the **DSD playback** label, mode selector, and PCM rate selector fit on one row when **Convert to PCM** is selected.
+
 - Add files or drop files and folders. Bitstream scans folders and their subfolders for supported audio files, adds each batch alphabetically by filename, and plays the queue in its displayed order.
 - Drag a row by its handle to reorder it. With the handle focused, Up and Down also move the row. Click a title to play it. Space toggles playback, and Ctrl+O opens the file picker.
 - Choose a DAC or sound card under **Audio output → Output device**. Use **Refresh audio devices** after connecting a device. On 64-bit Windows, the list groups WASAPI endpoints and installed ASIO drivers. On Linux, it lists the system default and ALSA hardware outputs. Changing the output during playback reopens the track at its current position.
 - The signal indicator shows the active route and backend, including **Bit-perfect**, **DSP active**, **OS audio fallback**, or **ASIO PCM conversion** for PCM. The output panel gives the reason when the device requires conversion or an output fails.
 - If an ASIO driver offers only 16-bit PCM, Bitstream plays converted DSD at 16 bits and reports the output depth. To retain all 24 bits of the conversion, choose a format with at least 24 bits in **ASIO settings**. On the Pioneer U‑05, the **32/32 Bits** setting is a compatible choice. [Pioneer ASIO setup](https://www.hysolid.com/howto.html)
-- The play queue shows each track's codec, sample rate, and source bit depth where available. The selected track's details also show its title, artist, album, and embedded cover.
+- The play queue shows each track's codec, sample rate, and source bit depth where available.
 
 ### DSD playback
 
@@ -63,13 +65,19 @@ WASAPI exclusive and raw ALSA are attempted for 16- and 24-bit integer PCM at th
 
 ### Formats and dependencies
 
+Tauri 2 provides the desktop application framework and native file dialogs. Its build crate and npm CLI support local builds and packaging. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
+
 Standard builds use Symphonia to decode FLAC, Apple Lossless (ALAC) in M4A, AAC-LC in M4A, MP4, and ADTS, WAV, AIFF, MP3, and Ogg Vorbis. Bitstream keeps lossless integer PCM in the integer domain. WASAPI and ALSA use their system routes for floating-point audio. ASIO can preserve floating-point samples when the driver provides a floating-point format. [Symphonia](https://github.com/pdeljanov/Symphonia) · [AAC decoder source](https://github.com/pdeljanov/Symphonia/tree/v0.5.5/symphonia-codec-aac) · [AAC patent licensing program](https://www.via-la.com/licensing-programs/aac/)
 
-DSD playback recognizes DSD64, DSD128, DSD256, DSD512, and DSD1024 in the 44.1 kHz and 48 kHz rate families. Playback depends on the decoder, selected mode, and output device. The PCM converter uses Rubato for resampling between the two rate families. [DSD file reader](https://docs.rs/dsd-file) · [DST decoder](https://docs.rs/dsd-dst) · [DSD converter](https://docs.rs/dsd-pcm)
+DSD playback recognizes DSD64, DSD128, DSD256, DSD512, and DSD1024 in the 44.1 kHz and 48 kHz rate families. Playback depends on the decoder, selected mode, and output device. The `dsd-file` crate reads DSF and DSDIFF, `dsd-dst` decodes DST-compressed DSD, and `dsd-pcm` provides PCM conversion and DoP packing. Rubato resamples PCM between the two rate families. [DSD file reader](https://docs.rs/dsd-file) · [DST decoder](https://docs.rs/dsd-dst) · [DSD converter](https://docs.rs/dsd-pcm)
 
 Bitstream reads embedded tags and artwork, including ID3 in DSF and DFF. It uses Lofty as a fallback for WAV and AIFF metadata. [Lofty](https://github.com/Serial-ATA/lofty-rs)
 
-Bitstream opens WASAPI and ALSA through their Rust bindings and uses the installed driver for ASIO. Wasmi runs WebAssembly plugins. FFmpeg is used only to generate verification fixtures. [wasapi](https://github.com/HEnquist/wasapi-rs) · [alsa](https://github.com/diwic/alsa-rs) · [Wasmi](https://github.com/wasmi-labs/wasmi)
+On Linux, Bitstream uses `alsa`, `alsa-sys`, and `libc` for ALSA output, with PipeWire and PulseAudio available as fallback routes. On Windows, it uses `wasapi` for WASAPI output. For ASIO, it uses `windows` and `windows-registry` to find and open installed drivers, and `rtrb` to buffer audio for the driver callback. [alsa-rs](https://github.com/diwic/alsa-rs) · [wasapi-rs](https://github.com/HEnquist/wasapi-rs)
+
+Wasmi runs WebAssembly plugins, and the `wat` crate compiles the example plugins from WebAssembly text. Python and FFmpeg generate codec verification fixtures. [Wasmi](https://github.com/wasmi-labs/wasmi) · [Verification](#verification)
+
+Bitstream also uses `anyhow` for error handling, `serde` and `serde_json` for serialization, and `base64` to encode binary data. The manifests list direct dependencies, and the lockfiles record resolved versions, including indirect dependencies. [Cargo.toml](src-tauri/Cargo.toml) · [Cargo.lock](src-tauri/Cargo.lock) · [package.json](package.json) · [package-lock.json](package-lock.json)
 
 ## Plugins
 
@@ -79,11 +87,17 @@ Drag an available plugin to any position in the active chain, or use its **+** b
 
 PCM flows through up to eight active instances from top to bottom, including DSD converted to PCM. Analyzers measure the signal at their position and pass it through unchanged. DSP plugins pass their processed output to the next entry. You can add the same plugin multiple times and place separate analyzers before and after a DSP effect. Multiple active copies show matching instance numbers in the chain and in their windows. Each copy keeps its number when you reorder the chain. Double-click an available entry to preview its controls or an active entry to open its live meters and settings in a resizable window. Double-click the active entry again to focus its window. Choose **Back to player** to return to the queue while the plugin windows remain open.
 
-Compile the supplied sample-peak meter, gain effect, vectorscope, and FFT sources into loadable `.wasm` modules in the checkout's `plugins/` folder. For an installed copy, place the compiled modules in the folder shown under **Available plugins**.
+Compile the supplied sample-peak meter, True Peak Meter, gain effect, vectorscope, and FFT sources into loadable `.wasm` modules in the checkout's `plugins/` folder. For an installed copy, place the compiled modules in the folder shown under **Available plugins**.
 
 ```sh
-cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin -- plugins/sample-peak.wat plugins/gain.wat plugins/vectorscope.wat plugins/fft.wat
+cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin -- plugins/sample-peak.wat plugins/true-peak.wat plugins/gain.wat plugins/vectorscope.wat plugins/fft.wat
 ```
+
+### True Peak Meter
+
+Open an active **True Peak Meter** to see current and maximum levels in dBTP for Left, Right, Mid, and Side. The meter estimates peaks between PCM samples and highlights readings above 0 dBTP. **Peak distribution** counts each channel's highest peak per 25 ms window in 0.25 dB bins. Use the channel selector to inspect one channel or view them together.
+
+The maximum readings and histogram stay visible after playback ends. Starting or reopening a stream, including when seeking, resets the measurements.
 
 ### Vectorscope
 
@@ -91,7 +105,7 @@ Open an active **Vectorscope** to view the stereo trace, correlation, and balanc
 
 ### FFT
 
-Open an active **FFT** to view the spectrum from the first nonzero bin through Nyquist, half the current PCM sample rate. New instances default to **Live**, and the window opens with **Log** and **Both** selected. Choose the transform from **FFT mode**.
+Open an active **FFT** to view the spectrum from the first nonzero bin through Nyquist, half the current PCM sample rate. New instances default to **Live**, and the window opens with **Log** and **Both** selected. Choose the transform from **FFT mode**. The chart shows the spacing in Hz per bin for the displayed frame, including while frozen.
 
 | Mode | FFT size and window | Plotted bins | Bin spacing at 44.1 kHz | Updates per second |
 |---|---|---:|---:|---:|
@@ -102,7 +116,13 @@ Measurement uses a longer window to resolve more detail and reduce leakage from 
 
 **Both** combines the first two channels by power so that opposite-polarity signals remain visible. Choose **Left** or **Right** to inspect one channel. On mono input, all three choices show the same spectrum. **Freeze** holds the displayed frame while playback continues. You can inspect another channel of that frame or press **Freeze** again to resume updates.
 
-See [the plugin development guide](docs/PLUGIN.md) to write a plugin and [AGENTS.md](AGENTS.md) for the application architecture. The source license is in [LICENSE](LICENSE). Dependencies retain their own licenses, including Symphonia's MPL-2.0.
+See [the plugin development guide](docs/PLUGIN.md) to write a plugin and [AGENTS.md](AGENTS.md) for the application architecture.
+
+## License
+
+Copyright © 2026 Bitstream contributors. Bitstream is licensed under the GNU General Public License, version 3 only (`GPL-3.0-only`). See [LICENSE](LICENSE) for the full text.
+
+If you distribute a program that incorporates Bitstream code into a combined work covered by the GPL, you must license the combined work under GPLv3 and make the corresponding source code available to recipients as required by the license. Dependencies retain their own licenses, including Symphonia's MPL-2.0.
 
 ## Verification
 
@@ -115,6 +135,7 @@ node --check frontend/plugin-interface.js
 node --check frontend/plugin-window.js
 node --check frontend/plugin-scope.js
 node --check frontend/plugin-spectrum.js
+node --check frontend/plugin-true-peak.js
 ```
 
 The codec fixture suite uses Python and FFmpeg to generate test files for decoded samples, seeking, tags, and artwork. On Linux, run these commands from the project root.

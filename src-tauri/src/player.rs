@@ -171,6 +171,14 @@ impl Player {
             playing: snapshot.status == Status::Playing && !snapshot.bypasses_plugins(),
         })
     }
+
+    #[cfg(feature = "desktop")]
+    pub fn plugin_peak_levels(&self, id: u32) -> Option<crate::plugin::PeakLevelsFrame> {
+        let snapshot = self.snapshot.lock().expect("player snapshot mutex");
+        let plugin = snapshot.plugins.iter().find(|plugin| plugin.id == id)?;
+        let playing = snapshot.status == Status::Playing && !snapshot.bypasses_plugins();
+        plugin.take_peak_levels(playing && plugin.error.is_none())
+    }
 }
 
 struct Selected {
@@ -534,13 +542,13 @@ impl Worker {
         self.publish();
         let track = self.track.as_ref().context("Select a track")?;
         let active = Playback::open(track, seconds)?;
-        if !active.output.route.bypasses_plugins() {
-            for plugin in &mut self.plugins {
-                if plugin.view.error.is_none()
-                    && let Err(error) = plugin.reset()
-                {
-                    plugin.bypass_after_error(error);
-                }
+        let bypass = active.output.route.bypasses_plugins();
+        for plugin in &mut self.plugins {
+            if (!bypass || plugin.view.true_peak)
+                && plugin.view.error.is_none()
+                && let Err(error) = plugin.reset()
+            {
+                plugin.bypass_after_error(error);
             }
         }
         self.state.route = Some(active.output.route.clone());
@@ -831,6 +839,12 @@ impl Playback {
                     }
                     Read::Ended => {
                         self.eof = true;
+                        if !self.output.route.bypasses_plugins() {
+                            for plugin in plugins.iter_mut().filter(|plugin| plugin.view.true_peak)
+                            {
+                                plugin.finish();
+                            }
+                        }
                         self.output.sink.finish()?;
                     }
                 }

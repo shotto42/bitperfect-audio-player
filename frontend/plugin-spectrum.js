@@ -1,9 +1,10 @@
-import { node } from "./dom.js";
+import { node, text } from "./dom.js";
 import { chartButtons } from "./plugin-scope.js";
 
 const defaultFloorDb = -100;
 const decibels = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const frequency = new Intl.NumberFormat(undefined, { maximumFractionDigits: 4 });
+const binSpacingHz = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 
 function logFloor(bitDepth) {
   if (bitDepth === 24) return -160;
@@ -93,7 +94,9 @@ export function mountSpectrum(panel, preview, hasChannels) {
   canvas.setAttribute("role", "img");
   canvas.setAttribute("aria-label", "Amplitude by frequency");
   const idle = node("p", "scope-idle", preview ? "Activate to view the spectrum" : "Waiting for PCM");
-  screen.append(canvas, idle);
+  const binSpacing = node("p", "spectrum-bin-spacing");
+  binSpacing.hidden = true;
+  screen.append(canvas, idle, binSpacing);
   spectrum.append(screen);
   panel.append(spectrum);
 
@@ -128,7 +131,8 @@ export function mountSpectrum(panel, preview, hasChannels) {
 
   function showLatest() {
     if (displayed?.bins === latest?.bins && displayed?.channelBins === latest?.channelBins &&
-        displayed?.sampleRate === latest?.sampleRate && displayed?.bitDepth === latest?.bitDepth) return;
+        displayed?.sampleRate === latest?.sampleRate && displayed?.bitDepth === latest?.bitDepth &&
+        displayed?.binCount === latest?.binCount) return;
     if (displayed?.bins !== latest?.bins) {
       bins[0] = latest ? new DataView(decodeBins(latest.bins)) : undefined;
     }
@@ -143,6 +147,11 @@ export function mountSpectrum(panel, preview, hasChannels) {
       ? `Amplitude by frequency, ${bins[0].byteLength / 4} FFT bins`
       : "Amplitude by frequency");
     idle.hidden = Boolean(displayed);
+    binSpacing.hidden = !displayed;
+    if (displayed) {
+      const hzPerBin = displayed.sampleRate / (2 * displayed.binCount);
+      text(binSpacing, `${binSpacingHz.format(hzPerBin)} Hz per bin`);
+    }
     draw();
   }
 

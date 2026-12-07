@@ -31,7 +31,9 @@ async function poll() {
     if (!update) {
       document.body.classList.toggle("scope-window", Boolean(plugin.scope || plugin.spectrum));
       document.body.classList.toggle("spectrum-window", Boolean(plugin.spectrum));
-      update = mountPluginInterface($("plugin-interface"), $("plugin-error"), plugin, changeControl);
+      document.body.classList.toggle("true-peak-window", Boolean(plugin.truePeak));
+      update = mountPluginInterface($("plugin-interface"), $("plugin-error"), plugin, changeControl,
+        () => invoke("plugin_window_peak_levels"));
     }
     if (current.trace) {
       const { generation, end } = current.trace;

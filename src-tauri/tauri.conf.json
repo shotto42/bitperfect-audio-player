@@ -12,7 +12,7 @@
       "label": "main",
       "title": "Bitstream",
       "width": 1180,
-      "height": 780,
+      "height": 930,
       "minWidth": 700,
       "minHeight": 590,
       "backgroundColor": "#17181d"
@@ -25,7 +25,7 @@
     "active": true,
     "targets": ["nsis", "deb"],
     "category": "Music",
-    "license": "MIT",
+    "license": "GPL-3.0-only",
     "licenseFile": "../LICENSE",
     "useLocalToolsDir": true,
     "icon": ["icons/icon.png", "icons/icon.ico"]

@@ -1,6 +1,6 @@
 # Bitstream architecture and development
 
-Bitstream is an MIT-licensed desktop audio player for Windows 11 and Linux. It uses Tauri 2, a plain HTML/CSS/JavaScript frontend, and a Rust playback worker. Read [README.md](README.md) for user workflows and platform prerequisites. Use [docs/PLUGIN.md](docs/PLUGIN.md) to build a WebAssembly plugin or change the host ABI.
+Bitstream is a GPLv3-licensed desktop audio player for Windows 11 and Linux. It uses Tauri 2, a plain HTML/CSS/JavaScript frontend, and a Rust playback worker. Read [README.md](README.md) for user workflows and platform prerequisites. Use [docs/PLUGIN.md](docs/PLUGIN.md) to build a WebAssembly plugin or change the host ABI.
 
 ## Code map
 
@@ -8,7 +8,7 @@ Bitstream is an MIT-licensed desktop audio player for Windows 11 and Linux. It u
 |---|---|---|
 | Main webview | [frontend/index.html](frontend/index.html), [frontend/app.js](frontend/app.js), [frontend/style.css](frontend/style.css) | Playlist state, import, native file drop, playback controls, route labels, and plugin-chain editing |
 | Plugin windows | [frontend/plugin-window.html](frontend/plugin-window.html), [frontend/plugin-window.js](frontend/plugin-window.js), [frontend/plugin-interface.js](frontend/plugin-interface.js) | Live UI for one active instance and the same controls in the read-only library preview |
-| Analyzer charts | [frontend/plugin-scope.js](frontend/plugin-scope.js), [frontend/plugin-spectrum.js](frontend/plugin-spectrum.js) | Vectorscope trace and persistence, FFT bin plotting, and window-local display controls |
+| Analyzer charts | [frontend/plugin-scope.js](frontend/plugin-scope.js), [frontend/plugin-spectrum.js](frontend/plugin-spectrum.js), [frontend/plugin-true-peak.js](frontend/plugin-true-peak.js) | Vectorscope trace and persistence, FFT bin plotting, true-peak meters and histogram, and window-local display controls |
 | Desktop boundary | [src-tauri/src/desktop.rs](src-tauri/src/desktop.rs), [src-tauri/tauri.conf.json](src-tauri/tauri.conf.json), [src-tauri/capabilities/](src-tauri/capabilities/) | Tauri setup, commands, dialog, folder expansion, window lifecycle, and packaging |
 | Media | [src-tauri/src/media.rs](src-tauri/src/media.rs) | Symphonia demuxing, PCM decoding and seeking, track metadata, DSD ID3 tags and artwork, and a Lofty fallback for WAV and AIFF tags |
 | DSD | [src-tauri/src/dsd.rs](src-tauri/src/dsd.rs), [src-tauri/src/dsd/pcm.rs](src-tauri/src/dsd/pcm.rs) | DSF and DSDIFF parsing, DST decoding, DSD seeking, DoP and native packing, and filtered 24-bit PCM conversion with Rubato resampling |
@@ -49,9 +49,10 @@ DSD file → DSF/DFF read and DST decode as needed
 - The worker processes up to eight active instances from top to bottom. Analyzers pass their input through unchanged. DSP output becomes the next stage's input. Multiple instances of the same definition have separate Wasmi stores, settings, and measurements. Chain edits apply on subsequent blocks.
 - Each spectrum instance analyzes a bounded copy of PCM from its position in the chain on its own worker. If the buffer pool runs out, playback continues and the analyzer resets its history at the next captured sequence gap. Keep generation checks when publishing spectra so resets and stream format changes cannot reuse stale frames.
 - Identify active stages by instance ID, even when two entries share a name or have been reordered. The main window manages the chain. Double-clicking an active entry opens or focuses its resizable `plugin-controls-<id>` window. The desktop commands scope that window's settings and meters to its instance. Removing the instance closes its window on the next poll. Closing the player closes the remaining plugin windows. Keep window construction asynchronous for Windows WebView2.
-- Vectorscope windows poll with a generation and end cursor. Preserve trace discontinuities across missing points and playback resets. FFT frames carry the sample rate, bit depth, and bin count, with channel spectra optional. Derive the frequency axis and bin positions from the displayed frame so both modes and frozen frames retain the correct geometry.
+- Vectorscope windows poll with a generation and end cursor. Preserve trace discontinuities across missing points and playback resets. FFT frames carry the sample rate, bit depth, and bin count, with channel spectra optional. Derive the frequency axis, bin positions, and Hz-per-bin readout from the displayed frame so both modes and frozen frames retain the correct geometry.
 - FFT amplitude scale, channel selection, and Freeze belong to the window. **FFT mode** is a per-instance plugin parameter. The example uses a periodic Hann window with 2,048 samples in **Live** and a periodic four-term Blackman–Harris window with 8,192 samples in **Measurement**. Both subtract the window-weighted mean and normalize amplitudes by the window sum. Keep fixed-size spectrum modules compatible with the 1,024-bin default.
-- The example modules are [sample-peak.wat](plugins/sample-peak.wat), [gain.wat](plugins/gain.wat), [vectorscope.wat](plugins/vectorscope.wat), and [fft.wat](plugins/fft.wat). The supported exports, buffer layout, UI metadata, build commands, and plugin smoke test are in [docs/PLUGIN.md](docs/PLUGIN.md).
+- True-peak instances accumulate live peaks between window reads and retain each channel's maximum and histogram until the stream reopens. Call `finish` at PCM end of stream so the last partial histogram window and delayed filter samples are included.
+- The example modules are [sample-peak.wat](plugins/sample-peak.wat), [true-peak.wat](plugins/true-peak.wat), [gain.wat](plugins/gain.wat), [vectorscope.wat](plugins/vectorscope.wat), and [fft.wat](plugins/fft.wat). The supported exports, buffer layout, UI metadata, build commands, and plugin smoke test are in [docs/PLUGIN.md](docs/PLUGIN.md).
 
 ## Build and verification
 
@@ -69,11 +70,13 @@ node --check frontend/plugin-interface.js
 node --check frontend/plugin-window.js
 node --check frontend/plugin-scope.js
 node --check frontend/plugin-spectrum.js
+node --check frontend/plugin-true-peak.js
 ```
 
 - `npm run build` creates an NSIS installer on Windows or a Debian package on Linux. Use `npm run build -- --no-bundle` for the release executable or [start-windows-aac.cmd](start-windows-aac.cmd) to build and launch the release executable on Windows.
 - Rust tests cover PCM and ASIO packing, DSD conversion and seeking, DoP markers, native DSD bit order, DST frame seeking, nonblocking conversion read-ahead, plugin ordering, instance independence, Wasmi fuel exhaustion, vectorscope transport, and FFT channel separation, DC removal, mode switching, and stale-frame handling. Run the separate [codec fixture suite](README.md#verification) for decoded PCM, seeking, and tag or artwork changes.
 - On hardware, exercise direct PCM and a rejected format on WASAPI or ALSA. For ASIO, exercise sample-preserving PCM, driver-required conversion, and native DSD when the driver supports it. For DoP, verify DAC lock and PCM fallback on an unsupported carrier. Type-checking and hardware playback are separate checks. Use digital loopback capture to compare samples beyond the driver boundary.
+- For main-window layout changes, check the default 1180 × 930 window with an empty queue and with a track selected. Confirm that the sidebar fits with the album and output status visible and that both PCM conversion selectors share the **DSD playback** row.
 - For plugin changes, compare analyzers placed before and after a DSP stage and check independent settings in separate windows. Verify plugin bypass on DoP and native DSD when changing the playback chain.
 - For FFT changes, play a 750 Hz tone at 48 kHz. Check for bin 32 in Live and bin 128 in Measurement, with Nyquist at 24 kHz in both. Check Left and Right separately, switch modes while frozen, and verify that the display resumes with the new bin count. Check the Log floors of −140 dBFS for 16-bit PCM and −160 dBFS for 24-bit PCM.
 - Generated fixtures, compiled plugin examples, and build outputs are ignored by source control. See [Reclaim build space](README.md#reclaim-build-space) before clearing Cargo artifacts if you need to keep a local executable or installer.

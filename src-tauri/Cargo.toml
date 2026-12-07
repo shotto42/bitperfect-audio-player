@@ -2,7 +2,7 @@
 name = "bitstream-player"
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license = "GPL-3.0-only"
 description = "A desktop player for direct PCM and DSD audio"
 
 [build-dependencies]
@@ -26,7 +26,7 @@ symphonia = { version = "0.5.5", default-features = false, features = ["aac", "a
 symphonia-metadata = "0.5.5"
 tauri = { version = "2", optional = true , features = [] }
 tauri-plugin-dialog = { version = "2", optional = true }
-wasmi = { version = "0.46", default-features = false, features = ["std"] }
+wasmi = { version = "0.46", default-features = false, features = ["std", "simd"] }
 
 [dev-dependencies]
 dsd-file = { version = "0.1.0", features = ["write"] }

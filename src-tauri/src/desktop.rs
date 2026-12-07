@@ -14,7 +14,7 @@ use tauri_plugin_dialog::DialogExt;
 use crate::{
     dsd, media, output,
     player::{ActivePluginView, Control, Message, Player, PluginAction, Snapshot},
-    plugin::{ScopeCursor, ScopeTrace, SpectrumFrame},
+    plugin::{PeakLevelsFrame, ScopeCursor, ScopeTrace, SpectrumFrame},
     plugin_catalog::PluginCatalog,
 };
 
@@ -278,11 +278,15 @@ async fn open_plugin_window(
         }
         return window.set_focus().map_err(|error| error.to_string());
     }
+    // Measure the first screen interval from the opening of this window.
+    let _ = plugin.plugin.take_peak_levels(false);
 
     let (width, height, min_width, min_height) = if plugin.plugin.scope {
         (610.0, 650.0, 345.0, 375.0)
     } else if plugin.plugin.spectrum {
         (720.0, 440.0, 345.0, 285.0)
+    } else if plugin.plugin.true_peak {
+        (640.0, 545.0, 365.0, 410.0)
     } else {
         (430.0, 290.0, 295.0, 155.0)
     };
@@ -319,11 +323,14 @@ fn plugin_window_id(window: &WebviewWindow) -> Reply<u32> {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct PluginWindowState {
     #[serde(flatten)]
     active: ActivePluginView,
     trace: Option<ScopeTrace>,
     spectrum: Option<SpectrumFrame>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    peak_histogram: Option<Vec<[u32; 4]>>,
 }
 
 #[tauri::command]
@@ -341,11 +348,21 @@ fn plugin_window_state(
         .then(|| active.plugin.scope_trace(scope_cursor))
         .flatten();
     let spectrum = live.then(|| active.plugin.spectrum_frame()).flatten();
+    let peak_histogram = active.plugin.peak_histogram();
     Ok(Some(PluginWindowState {
         active,
         trace,
         spectrum,
+        peak_histogram,
     }))
+}
+
+#[tauri::command]
+fn plugin_window_peak_levels(
+    window: WebviewWindow,
+    player: State<'_, Player>,
+) -> Reply<Option<PeakLevelsFrame>> {
+    Ok(player.plugin_peak_levels(plugin_window_id(&window)?))
 }
 
 #[tauri::command]
@@ -413,6 +430,7 @@ pub fn run() {
             plugin_control,
             open_plugin_window,
             plugin_window_state,
+            plugin_window_peak_levels,
             set_plugin_window_param
         ])
         .on_window_event(|window, event| {

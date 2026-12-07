@@ -4,10 +4,10 @@ Bitstream hosts WebAssembly core modules through Wasmi. An **Analyzer** measures
 
 ## Start with an example
 
-Use [sample-peak.wat](../plugins/sample-peak.wat) for an analyzer with a live meter, [vectorscope.wat](../plugins/vectorscope.wat) for a stereo analyzer with a live trace, [fft.wat](../plugins/fft.wat) for a frequency analyzer, or [gain.wat](../plugins/gain.wat) for a DSP plugin with an adjustable control. Keep the module source in the checkout and compile WAT with the repository's [compile_plugin example](../src-tauri/examples/compile_plugin.rs).
+Use [sample-peak.wat](../plugins/sample-peak.wat) for a sample meter, [true-peak.wat](../plugins/true-peak.wat) for an inter-sample peak meter, [vectorscope.wat](../plugins/vectorscope.wat) for a stereo analyzer with a live trace, [fft.wat](../plugins/fft.wat) for a frequency analyzer, or [gain.wat](../plugins/gain.wat) for a DSP plugin with an adjustable control. Keep the module source in the checkout and compile WAT with the repository's [compile_plugin example](../src-tauri/examples/compile_plugin.rs).
 
 ```sh
-cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin -- plugins/sample-peak.wat plugins/gain.wat plugins/vectorscope.wat plugins/fft.wat
+cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin -- plugins/sample-peak.wat plugins/true-peak.wat plugins/gain.wat plugins/vectorscope.wat plugins/fft.wat
 ```
 
 The compiler writes a `.wasm` file beside each `.wat` input. Use the same command with the path to your own WAT file. Other toolchains can emit the same freestanding WebAssembly module if they produce the required exports and memory layout.
@@ -16,7 +16,7 @@ The **Plugins** view shows the folder Bitstream watches. For a build launched fr
 
 ## Module and exports
 
-Emit a WebAssembly core module with zero imports and no start function. The host supplies no WASI services. Keep the binary at or below 512 KiB and linear memory at or below 4 MiB. Every active instance has its own memory, globals, meter state, and settings.
+Emit a WebAssembly core module with zero imports and no start function. The host supports WebAssembly SIMD and supplies no WASI services. Keep the binary at or below 512 KiB and linear memory at or below 4 MiB. Every active instance has its own memory, globals, meter state, and settings.
 
 | Export | Signature | Contract |
 |---|---|---|
@@ -29,8 +29,12 @@ Emit a WebAssembly core module with zero imports and no start function. The host
 | `spectrum_channels_ptr` | `() -> i32` | Optional for a spectrum. Return the four-byte-aligned byte offset of a separate buffer for the left and right spectra with two `f32` values per bin. |
 | `spectrum_max_bins` | `() -> i32` | Optional for variable-size spectra. Return the bin capacity of each spectrum, between 1,024 and 4,096 inclusive. The default capacity is 1,024 bins. |
 | `spectrum` | `() -> i32` | Required for a spectrum. Return `0` if no new spectrum is ready or `1` for a new 1,024-bin spectrum. With `spectrum_max_bins`, values from `2` through the declared capacity report the number of bins written. |
+| `peak_histogram_quarter_db_ptr` | `() -> i32` | Export for a true-peak analyzer with 0.25 dB bins. Return the four-byte-aligned byte offset of a separate 4,064-byte histogram buffer. |
+| `peak_histogram_half_db_ptr` | `() -> i32` | Supported for existing true-peak analyzers with 0.5 dB bins. Return the four-byte-aligned byte offset of a separate 2,048-byte histogram buffer. |
+| `peak_histogram_ptr` | `() -> i32` | Supported for existing true-peak analyzers with 1 dB bins. Return the four-byte-aligned byte offset of a separate 1,040-byte histogram buffer. |
+| `finish` | `() -> ()` | Required for a true-peak analyzer. Complete pending measurements at PCM end of stream. |
 | `process` | `(ptr, frames, channels, rate, depth, kind) -> i32` | Accept six `i32` arguments. Return `0` on success. A DSP plugin writes output in place. |
-| `reset` | `() -> ()` | Required for a spectrum and optional otherwise. Clear stream history when playback starts or reopens, including seeks. Spectrum plugins also reset on PCM format changes. Preserve parameter values. |
+| `reset` | `() -> ()` | Required for a spectrum or true-peak analyzer and optional otherwise. Clear stream history when playback starts or reopens, including seeks. Spectrum plugins also reset on PCM format changes. Preserve parameter values. |
 | `meter` | `(index: i32) -> f32` | Required when the UI declares meters. Return the value in the declared display unit. |
 | `set_param` | `(index: i32, value: f32) -> ()` | Required when the UI declares controls. Apply a value to this instance. |
 
@@ -83,6 +87,15 @@ Set `"spectrum": true` in `bitstream.ui` to add the spectrum display to an analy
 - The example analyzes the latest 2,048 frames with a periodic Hann window in Live mode or 8,192 frames with a periodic four-term Blackman–Harris window in Measurement mode. Both subtract the window-weighted mean. The example combines the first two channels by power and mirrors mono. The host displays amplitudes in percent of full scale or in dBFS.
 - The log scale displays 16-bit PCM from −140 to 0 dBFS and 24-bit PCM from −160 to 0 dBFS. Other PCM formats use a floor of −100 dBFS. Actual noise per bin depends on the window and signal.
 
+### Expose true-peak meters and a histogram
+
+Set `"truePeak": true` in `bitstream.ui` on an analyzer and declare eight meters. The first four report each block's peaks in Left, Right, Mid, and Side order. The last four report their respective maxima since the stream opened. Return dBTP readings and clear both sets of readings in `reset`. The scale runs from −36 to +3 dBTP, with red above 0 dBTP. Numeric readings retain values beyond the scale.
+
+- Export `peak_histogram_quarter_db_ptr` for 254 bins of four interleaved little-endian `u32` counts in the same channel order. Place the buffer outside the PCM buffer. Bin 0 represents levels below −60 dBTP. Bins 1 through 252 represent successive 0.25 dB intervals from −60 up to +3 dBTP. Bin 253 counts +3 dBTP and higher. Count each channel's highest peak once per 25 ms window of PCM and close the final partial window in `finish`.
+- The host also accepts `peak_histogram_half_db_ptr` for 128 bins with 0.5 dB intervals and 50 ms windows and `peak_histogram_ptr` for 65 bins with 1 dB intervals and 100 ms windows. Both use the same underflow and overflow thresholds.
+- The example uses a WebAssembly SIMD implementation of the Annex 2 FIR at 4× through 48 kHz, evaluates two phases per input frame through 96 kHz, and measures native sample peaks at higher rates. It uses the first two channels and mirrors mono. Mid is `(L + R) / 2` and Side is `(L - R) / 2`. [ITU-R BS.1770-5 Annex 2](https://www.itu.int/rec/R-REC-BS.1770-5-202311-I/en)
+- The live stripes target 20 updates per second. Bitstream displays each channel's highest measured true peak across all readings between bar updates, including samples accumulated during a delayed update. Peak markers rise with the stripes and accelerate down the scale as the level falls. The histogram and maxima remain available at the end of playback. Opening or reopening the stream, including seeking or resuming, resets the measurements.
+
 ## Verify the plugin in Bitstream
 
 1. Confirm the compiled module appears under **Available plugins**. Check any loader error shown in that view before adding it to the chain.
@@ -91,5 +104,6 @@ Set `"spectrum": true` in `bitstream.ui` to add the spectrum display to an analy
 4. For a DSP plugin, place copies of the sample-peak analyzer before and after it and compare their readings. For an analyzer, confirm that activating it alone preserves the direct route and the sample values. Add two copies of an adjustable plugin to verify that their settings are independent.
 5. For the vectorscope, check a centered in-phase tone for a vertical line and +1 correlation, an opposite-polarity pair for a horizontal line and −1 correlation, and a left-only tone for the left diagonal and −1 balance. Resize the live window while a trace is held to verify that the grid and trace scale together.
 6. For the FFT, play a 750 Hz tone at 48 kHz and check for a peak at bin 32 and an axis ending at 24 kHz. At 96 kHz, the same tone moves to bin 16 and the axis ends at 48 kHz. A half-scale tone reads 50% or approximately −6 dBFS. A constant signal produces no visible peak.
+7. For the True Peak Meter, play a faded 12 kHz tone at 48 kHz with samples `+0.9, +0.9, −0.9, −0.9` at steady state. Check for approximately +2.14 dBTP and histogram activity above zero. With the opposite polarity on the right, the Side peak matches Left and Right and Mid stays silent.
 
 Run the host's [Rust tests](../AGENTS.md#build-and-verification) when changing the ABI or chain processing. The tests in [plugin.rs](../src-tauri/src/plugin.rs) exercise the example modules, ordered processing, independent instances, and fuel exhaustion.

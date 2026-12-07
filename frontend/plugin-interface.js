@@ -1,6 +1,7 @@
 import { node, text } from "./dom.js";
 import { mountScope, mountScopeMeter } from "./plugin-scope.js";
 import { mountSpectrum } from "./plugin-spectrum.js";
+import { mountTruePeak } from "./plugin-true-peak.js";
 
 const charts = new WeakMap();
 
@@ -16,13 +17,17 @@ function meterValue(value, unit) {
   return value == null ? "—" : `${Number(value.toFixed(2))}${unit ? ` ${unit}` : ""}`;
 }
 
-export function mountPluginInterface(panel, error, plugin, onChange) {
+export function mountPluginInterface(panel, error, plugin, onChange, readPeakLevels) {
   charts.get(panel)?.dispose();
   charts.delete(panel);
   panel.replaceChildren();
   const scope = plugin.scope ? mountScope(panel, !onChange) : null;
   const spectrum = plugin.spectrum ? mountSpectrum(panel, !onChange, plugin.spectrumChannels) : null;
-  const chart = scope ?? spectrum;
+  const truePeak = plugin.truePeak
+    ? mountTruePeak(panel, plugin.meters.slice(0, 4).map((meter) => meter.label),
+        readPeakLevels, plugin.peakHistogramBins)
+    : null;
+  const chart = scope ?? spectrum ?? truePeak;
   if (chart) {
     charts.set(panel, chart);
   } else if (!plugin.meters.length && !plugin.controls.length) {
@@ -31,7 +36,7 @@ export function mountPluginInterface(panel, error, plugin, onChange) {
     panel.append(node("p", "plugin-interface-note", "Activate this plugin to use its meters and settings."));
   }
 
-  const meters = plugin.meters.map((meter, index) => {
+  const meters = truePeak ? [] : plugin.meters.map((meter, index) => {
     if (scope) return mountScopeMeter(scope.meters, meter);
 
     const wrapper = node("div", "plugin-meter");
@@ -85,12 +90,13 @@ export function mountPluginInterface(panel, error, plugin, onChange) {
     return { input, value };
   });
 
-  function update(current, { trace, spectrum: frame, playing } = {}) {
+  function update(current, { trace, spectrum: frame, peakHistogram, playing } = {}) {
     error.hidden = !current.error;
     text(error, current.error ? `Bypassed · ${current.error}` : "");
     const live = playing && !current.error;
     spectrum?.update(live ? frame : null);
-    if (!scope || scope.update(trace, live)) {
+    truePeak?.update(current.meters, peakHistogram);
+    if (!truePeak && (!scope || scope.update(trace, live))) {
       current.meters.forEach((meter, index) => meters[index](!scope || live ? meter.value : null));
     }
     current.controls.forEach((control, index) => {
