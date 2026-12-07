@@ -29,7 +29,8 @@ async function poll() {
       document.title = `${name} — Bitstream`;
     }
     if (!update) {
-      document.body.classList.toggle("scope-window", plugin.scope);
+      document.body.classList.toggle("scope-window", Boolean(plugin.scope || plugin.spectrum));
+      document.body.classList.toggle("spectrum-window", Boolean(plugin.spectrum));
       update = mountPluginInterface($("plugin-interface"), $("plugin-error"), plugin, changeControl);
     }
     if (current.trace) {
@@ -38,6 +39,7 @@ async function poll() {
     }
     update(plugin, current);
     if (plugin.scope && playing && !plugin.error) delay = 30;
+    if (plugin.spectrum && playing && !plugin.error) delay = 50;
     text($("plugin-details"), `${pluginCategory(plugin)} · Stage ${stage}`);
     const status = $("plugin-window-status");
     status.hidden = Boolean(plugin.error);

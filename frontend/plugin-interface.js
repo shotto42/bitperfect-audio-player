@@ -1,7 +1,8 @@
 import { node, text } from "./dom.js";
 import { mountScope, mountScopeMeter } from "./plugin-scope.js";
+import { mountSpectrum } from "./plugin-spectrum.js";
 
-const scopes = new WeakMap();
+const charts = new WeakMap();
 
 export function pluginCategory(plugin) {
   return plugin.effect ? "DSP" : "Analyzer";
@@ -16,12 +17,14 @@ function meterValue(value, unit) {
 }
 
 export function mountPluginInterface(panel, error, plugin, onChange) {
-  scopes.get(panel)?.dispose();
-  scopes.delete(panel);
+  charts.get(panel)?.dispose();
+  charts.delete(panel);
   panel.replaceChildren();
   const scope = plugin.scope ? mountScope(panel, !onChange) : null;
-  if (scope) {
-    scopes.set(panel, scope);
+  const spectrum = plugin.spectrum ? mountSpectrum(panel, !onChange, plugin.spectrumChannels) : null;
+  const chart = scope ?? spectrum;
+  if (chart) {
+    charts.set(panel, chart);
   } else if (!plugin.meters.length && !plugin.controls.length) {
     panel.append(node("p", "plugin-interface-note", "This plugin has no meters or settings."));
   } else if (!onChange) {
@@ -49,6 +52,21 @@ export function mountPluginInterface(panel, error, plugin, onChange) {
   });
   const controls = plugin.controls.map((control, index) => {
     const wrapper = node("label", "plugin-control");
+    if (control.choices?.length) {
+      const input = node("select");
+      for (const [value, label] of control.choices.entries()) {
+        const option = node("option", null, label);
+        option.value = value;
+        input.append(option);
+      }
+      if (onChange) {
+        input.addEventListener("change", () => onChange(index, Number(input.value)));
+      }
+      wrapper.append(node("span", null, control.label), input);
+      if (spectrum?.toolbar) spectrum.toolbar.insertBefore(wrapper, spectrum.toolbar.lastElementChild);
+      else panel.append(wrapper);
+      return { input };
+    }
     const input = node("input");
     input.type = "range";
     input.min = control.min;
@@ -67,10 +85,11 @@ export function mountPluginInterface(panel, error, plugin, onChange) {
     return { input, value };
   });
 
-  function update(current, { trace, playing } = {}) {
+  function update(current, { trace, spectrum: frame, playing } = {}) {
     error.hidden = !current.error;
     text(error, current.error ? `Bypassed · ${current.error}` : "");
     const live = playing && !current.error;
+    spectrum?.update(live ? frame : null);
     if (!scope || scope.update(trace, live)) {
       current.meters.forEach((meter, index) => meters[index](!scope || live ? meter.value : null));
     }
@@ -79,7 +98,7 @@ export function mountPluginInterface(panel, error, plugin, onChange) {
       input.disabled = !onChange || Boolean(current.error);
       if (document.activeElement === input) return;
       input.value = control.value;
-      text(value, meterValue(control.value, control.unit));
+      if (value) text(value, meterValue(control.value, control.unit));
     });
   }
   update(plugin);

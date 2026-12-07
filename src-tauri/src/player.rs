@@ -241,11 +241,9 @@ impl Worker {
                 }
             }
             let interval = if !self.state.bypasses_plugins()
-                && self
-                    .plugins
-                    .iter()
-                    .any(|plugin| plugin.view.scope && plugin.view.error.is_none())
-            {
+                && self.plugins.iter().any(|plugin| {
+                    (plugin.view.scope || plugin.view.spectrum) && plugin.view.error.is_none()
+                }) {
                 SCOPE_INTERVAL
             } else {
                 STATE_INTERVAL

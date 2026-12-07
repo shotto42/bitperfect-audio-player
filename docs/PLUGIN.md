@@ -4,10 +4,10 @@ Bitstream hosts WebAssembly core modules through Wasmi. An **Analyzer** measures
 
 ## Start with an example
 
-Use [sample-peak.wat](../plugins/sample-peak.wat) for an analyzer with a live meter, [vectorscope.wat](../plugins/vectorscope.wat) for a stereo analyzer with a live trace, or [gain.wat](../plugins/gain.wat) for a DSP plugin with an adjustable control. Keep the module source in the checkout and compile WAT with the repository's [compile_plugin example](../src-tauri/examples/compile_plugin.rs).
+Use [sample-peak.wat](../plugins/sample-peak.wat) for an analyzer with a live meter, [vectorscope.wat](../plugins/vectorscope.wat) for a stereo analyzer with a live trace, [fft.wat](../plugins/fft.wat) for a frequency analyzer, or [gain.wat](../plugins/gain.wat) for a DSP plugin with an adjustable control. Keep the module source in the checkout and compile WAT with the repository's [compile_plugin example](../src-tauri/examples/compile_plugin.rs).
 
 ```sh
-cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin -- plugins/sample-peak.wat plugins/gain.wat plugins/vectorscope.wat
+cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin -- plugins/sample-peak.wat plugins/gain.wat plugins/vectorscope.wat plugins/fft.wat
 ```
 
 The compiler writes a `.wasm` file beside each `.wat` input. Use the same command with the path to your own WAT file. Other toolchains can emit the same freestanding WebAssembly module if they produce the required exports and memory layout.
@@ -25,8 +25,12 @@ Emit a WebAssembly core module with zero imports and no start function. The host
 | `plugin_kind` | `() -> i32` | Return `0` for an Analyzer or `1` for a DSP plugin. |
 | `buffer_ptr` | `() -> i32` | Return a byte offset aligned to four bytes. The buffer must fit in memory when the host instantiates the module. |
 | `scope_ptr` | `() -> i32` | Required when the UI declares `"scope": true`. Return the four-byte-aligned byte offset of a separate 4,096-byte trace buffer. |
+| `spectrum_ptr` | `() -> i32` | Required when the UI declares `"spectrum": true`. Return the four-byte-aligned byte offset of a separate spectrum buffer with one `f32` per bin. |
+| `spectrum_channels_ptr` | `() -> i32` | Optional for a spectrum. Return the four-byte-aligned byte offset of a separate buffer for the left and right spectra with two `f32` values per bin. |
+| `spectrum_max_bins` | `() -> i32` | Optional for variable-size spectra. Return the bin capacity of each spectrum, between 1,024 and 4,096 inclusive. The default capacity is 1,024 bins. |
+| `spectrum` | `() -> i32` | Required for a spectrum. Return `0` if no new spectrum is ready or `1` for a new 1,024-bin spectrum. With `spectrum_max_bins`, values from `2` through the declared capacity report the number of bins written. |
 | `process` | `(ptr, frames, channels, rate, depth, kind) -> i32` | Accept six `i32` arguments. Return `0` on success. A DSP plugin writes output in place. |
-| `reset` | `() -> ()` | Optional. Clear stream history when playback starts or reopens, including seeks. Preserve parameter values. |
+| `reset` | `() -> ()` | Required for a spectrum and optional otherwise. Clear stream history when playback starts or reopens, including seeks. Spectrum plugins also reset on PCM format changes. Preserve parameter values. |
 | `meter` | `(index: i32) -> f32` | Required when the UI declares meters. Return the value in the declared display unit. |
 | `set_param` | `(index: i32, value: f32) -> ()` | Required when the UI declares controls. Apply a value to this instance. |
 
@@ -58,6 +62,8 @@ Put UTF-8 JSON in a custom section named `bitstream.ui`. The WAT examples use `(
 
 Arrays may be omitted and can contain up to eight entries each. `unit` is optional. Use finite increasing bounds, positive control steps, and a default `value` inside the control's range. Meter and control indices are zero-based and follow their respective arrays. Bitstream renders the meters and sliders in its own resizable window for each active instance.
 
+To render a selector, add a `choices` array of two to eight labels to a control. Use `min: 0`, `max` equal to the last choice index, `step: 1`, and an integer default. The value passed to `set_param` is the index of the selected choice.
+
 ### Expose a vectorscope trace
 
 Set `"scope": true` in `bitstream.ui` to add the goniometer display. Plugins that omit this field keep the standard meter and control interface.
@@ -67,6 +73,16 @@ Set `"scope": true` in `bitstream.ui` to add the goniometer display. Plugins tha
 - The host keeps up to 8,192 recent coordinate pairs per instance and sends new pairs only to that instance's live window. Line mode connects consecutive frames and breaks across missing frames or playback resets. Dot mode shows individual positions. Nonfinite coordinates are displayed as zero. Trace style, scale, glow time, and freeze belong to the window.
 - Use regular `meter` exports for correlation and balance. Return a nonfinite value for an undefined measurement. The example measures the first two channels, mirrors mono to both inputs, and smooths channel powers and cross-power with an approximately 300 ms time constant. Correlation is the normalized cross-power. Balance is the signed RMS difference divided by the RMS sum, from −1 (fully left) to +1 (fully right).
 
+### Expose a frequency spectrum
+
+Set `"spectrum": true` in `bitstream.ui` to add the spectrum display to an analyzer. A plugin can declare one chart.
+
+- Spectrum analyzers run on a background worker at their position in the chain. Use `process` to collect PCM. The worker calls `spectrum` up to 20 times per second after new PCM arrives, or up to 10 times per second after publishing a spectrum larger than 1,024 bins. For variable-size spectra, a control change can also request a new spectrum from buffered PCM. The fuel budget is 1,000,000 per call or 5,000,000 with `spectrum_max_bins`. A trap or invalid return code bypasses the plugin. If the analysis queue fills, playback continues and the worker resets the analyzer's history at the next captured PCM block.
+- Write consecutive little-endian `f32` linear amplitudes relative to full scale. Reserve room for the full bin capacity in initial memory, disjoint from the PCM buffer. Omit DC. For `N` reported bins, bin `k` represents `k × rate / (2 × N)` Hz using the rate passed to `process`. Buffer index 0 is FFT bin 1, and the last index is Nyquist.
+- To enable the channel selector, export `spectrum_channels_ptr`. Reserve room for twice the full bin capacity and keep the channel buffer inside initial memory and disjoint from the PCM and combined buffers. For `N` reported bins, write `N` left bins immediately followed by `N` right bins in the same format as the combined spectrum. Update all three spectra from the same PCM frames.
+- The example analyzes the latest 2,048 frames with a periodic Hann window in Live mode or 8,192 frames with a periodic four-term Blackman–Harris window in Measurement mode. Both subtract the window-weighted mean. The example combines the first two channels by power and mirrors mono. The host displays amplitudes in percent of full scale or in dBFS.
+- The log scale displays 16-bit PCM from −140 to 0 dBFS and 24-bit PCM from −160 to 0 dBFS. Other PCM formats use a floor of −100 dBFS. Actual noise per bin depends on the window and signal.
+
 ## Verify the plugin in Bitstream
 
 1. Confirm the compiled module appears under **Available plugins**. Check any loader error shown in that view before adding it to the chain.
@@ -74,5 +90,6 @@ Set `"scope": true` in `bitstream.ui` to add the goniometer display. Plugins tha
 3. If the plugin supports both PCM kinds, test an integer lossless track and a lossy track that decodes to float. Exercise the rates, channel counts, and short blocks your algorithm supports.
 4. For a DSP plugin, place copies of the sample-peak analyzer before and after it and compare their readings. For an analyzer, confirm that activating it alone preserves the direct route and the sample values. Add two copies of an adjustable plugin to verify that their settings are independent.
 5. For the vectorscope, check a centered in-phase tone for a vertical line and +1 correlation, an opposite-polarity pair for a horizontal line and −1 correlation, and a left-only tone for the left diagonal and −1 balance. Resize the live window while a trace is held to verify that the grid and trace scale together.
+6. For the FFT, play a 750 Hz tone at 48 kHz and check for a peak at bin 32 and an axis ending at 24 kHz. At 96 kHz, the same tone moves to bin 16 and the axis ends at 48 kHz. A half-scale tone reads 50% or approximately −6 dBFS. A constant signal produces no visible peak.
 
 Run the host's [Rust tests](../AGENTS.md#build-and-verification) when changing the ABI or chain processing. The tests in [plugin.rs](../src-tauri/src/plugin.rs) exercise the example modules, ordered processing, independent instances, and fuel exhaustion.

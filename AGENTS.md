@@ -8,12 +8,14 @@ Bitstream is an MIT-licensed desktop audio player for Windows 11 and Linux. It u
 |---|---|---|
 | Main webview | [frontend/index.html](frontend/index.html), [frontend/app.js](frontend/app.js), [frontend/style.css](frontend/style.css) | Playlist state, import, native file drop, playback controls, route labels, and plugin-chain editing |
 | Plugin windows | [frontend/plugin-window.html](frontend/plugin-window.html), [frontend/plugin-window.js](frontend/plugin-window.js), [frontend/plugin-interface.js](frontend/plugin-interface.js) | Live UI for one active instance and the same controls in the read-only library preview |
+| Analyzer charts | [frontend/plugin-scope.js](frontend/plugin-scope.js), [frontend/plugin-spectrum.js](frontend/plugin-spectrum.js) | Vectorscope trace and persistence, FFT bin plotting, and window-local display controls |
 | Desktop boundary | [src-tauri/src/desktop.rs](src-tauri/src/desktop.rs), [src-tauri/tauri.conf.json](src-tauri/tauri.conf.json), [src-tauri/capabilities/](src-tauri/capabilities/) | Tauri setup, commands, dialog, folder expansion, window lifecycle, and packaging |
 | Media | [src-tauri/src/media.rs](src-tauri/src/media.rs) | Symphonia demuxing, PCM decoding and seeking, track metadata, DSD ID3 tags and artwork, and a Lofty fallback for WAV and AIFF tags |
 | DSD | [src-tauri/src/dsd.rs](src-tauri/src/dsd.rs), [src-tauri/src/dsd/pcm.rs](src-tauri/src/dsd/pcm.rs) | DSF and DSDIFF parsing, DST decoding, DSD seeking, DoP and native packing, and filtered 24-bit PCM conversion with Rubato resampling |
 | Playback | [src-tauri/src/player.rs](src-tauri/src/player.rs), [src-tauri/src/player/read_ahead.rs](src-tauri/src/player/read_ahead.rs) | Worker mailbox, playback controls, output changes, bounded read-ahead for DSD-to-PCM conversion, ordered DSP, sink writes, and read-only snapshots |
 | Device output | [src-tauri/src/output/](src-tauri/src/output/) | Common `Sink` and device packing, WASAPI on Windows, ASIO on 64-bit Windows, and ALSA on Linux |
 | Plugin catalog and runtime | [src-tauri/src/plugin_catalog.rs](src-tauri/src/plugin_catalog.rs), [src-tauri/src/plugin.rs](src-tauri/src/plugin.rs) | Folder discovery, module validation, Wasmi instances, PCM chain, and meter/control values |
+| Analyzer data | [src-tauri/src/plugin_scope.rs](src-tauri/src/plugin_scope.rs), [src-tauri/src/plugin_spectrum.rs](src-tauri/src/plugin_spectrum.rs) | Bounded vectorscope history, incremental trace packets, and background FFT processing and snapshots |
 
 ## Playback flow
 
@@ -39,14 +41,17 @@ DSD file → DSF/DFF read and DST decode as needed
 - DSD-to-PCM conversion filters and decimates in the source rate family, resamples between rate families when needed, and quantizes to 24-bit PCM before plugins. The output rates are 44.1, 48, 88.2, 96, 176.4, and 192 kHz, with 96 kHz as the default. Preserve frame alignment and duration across seeks and converter drain.
 - DoP uses a 24-bit carrier at one-sixteenth of the DSD rate. Preserve marker phase across blocks and send a valid lead-in on reopen. A rejected carrier falls back to converted PCM with the reason attached to the route. Native ASIO uses the source DSD rate and the negotiated packed-bit order. Native open failures surface as errors. Both successful direct DSD routes bypass the plugin chain.
 - Report the route that actually opened, including any fallback reason. For PCM sources the UI shows **Bit-perfect** on a direct route with no active or buffered DSP. Keep analyzer-only playback sample-exact. Track queued DSP frames until they drain before returning to the Bit-perfect label. DSD routes use the **DoP**, **Native DSD**, and **DSD → PCM** labels.
-- The default build supports FLAC, ALAC in M4A, WAV, AIFF, MP3, Ogg Vorbis, DSF, and DSDIFF, including DST-compressed DFF. Keep AAC-LC decoding behind the `aac` feature. FFmpeg is used to generate verification fixtures. See the [format and dependency notes](README.md#formats-and-dependencies) for release details.
+- Standard builds include FLAC, ALAC in M4A, AAC-LC in M4A, MP4, and ADTS, WAV, AIFF, MP3, Ogg Vorbis, DSF, and DSDIFF, including DST-compressed DFF. The supported import extensions live in `media::EXTENSIONS`. FFmpeg generates verification fixtures. See the [format and dependency notes](README.md#formats-and-dependencies) for details.
 
 ## Plugin integration
 
 - Put compiled modules in the folder shown under **Available plugins**. Discovery uses a `plugins` directory beside the executable if present, then the checkout's `plugins/` directory for local builds, then the app data plugin folder. Catalog changes update the available definitions. Existing active instances retain their settings and processing state if their source file is replaced or removed.
 - The worker processes up to eight active instances from top to bottom. Analyzers pass their input through unchanged. DSP output becomes the next stage's input. Multiple instances of the same definition have separate Wasmi stores, settings, and measurements. Chain edits apply on subsequent blocks.
+- Each spectrum instance analyzes a bounded copy of PCM from its position in the chain on its own worker. If the buffer pool runs out, playback continues and the analyzer resets its history at the next captured sequence gap. Keep generation checks when publishing spectra so resets and stream format changes cannot reuse stale frames.
 - Identify active stages by instance ID, even when two entries share a name or have been reordered. The main window manages the chain. Double-clicking an active entry opens or focuses its resizable `plugin-controls-<id>` window. The desktop commands scope that window's settings and meters to its instance. Removing the instance closes its window on the next poll. Closing the player closes the remaining plugin windows. Keep window construction asynchronous for Windows WebView2.
-- The example modules are [plugins/sample-peak.wat](plugins/sample-peak.wat) and [plugins/gain.wat](plugins/gain.wat). The supported exports, buffer layout, UI metadata, build commands, and plugin smoke test are in [docs/PLUGIN.md](docs/PLUGIN.md).
+- Vectorscope windows poll with a generation and end cursor. Preserve trace discontinuities across missing points and playback resets. FFT frames carry the sample rate, bit depth, and bin count, with channel spectra optional. Derive the frequency axis and bin positions from the displayed frame so both modes and frozen frames retain the correct geometry.
+- FFT amplitude scale, channel selection, and Freeze belong to the window. **FFT mode** is a per-instance plugin parameter. The example uses a periodic Hann window with 2,048 samples in **Live** and a periodic four-term Blackman–Harris window with 8,192 samples in **Measurement**. Both subtract the window-weighted mean and normalize amplitudes by the window sum. Keep fixed-size spectrum modules compatible with the 1,024-bin default.
+- The example modules are [sample-peak.wat](plugins/sample-peak.wat), [gain.wat](plugins/gain.wat), [vectorscope.wat](plugins/vectorscope.wat), and [fft.wat](plugins/fft.wat). The supported exports, buffer layout, UI metadata, build commands, and plugin smoke test are in [docs/PLUGIN.md](docs/PLUGIN.md).
 
 ## Build and verification
 
@@ -60,11 +65,15 @@ cargo fmt --manifest-path src-tauri/Cargo.toml --check
 cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-features --all-targets -- -D warnings
 cargo test --locked --manifest-path src-tauri/Cargo.toml --all-features
 node --check frontend/app.js
+node --check frontend/plugin-interface.js
 node --check frontend/plugin-window.js
+node --check frontend/plugin-scope.js
+node --check frontend/plugin-spectrum.js
 ```
 
-- `npm run build` creates an NSIS installer on Windows or a Debian package on Linux. Use `npm run build -- --no-bundle` for the release executable or [start-windows-aac.cmd](start-windows-aac.cmd) for a local AAC-enabled Windows build. Build an AAC-enabled dev session with `npm run dev -- --features aac`.
-- Rust tests cover PCM and ASIO packing, DSD conversion and seeking, DoP markers, native DSD bit order, DST frame seeking, nonblocking conversion read-ahead, plugin ordering, instance independence, and Wasmi fuel exhaustion. Run the separate [codec fixture suite](README.md#verification) for decoded PCM, seeking, and tag or artwork changes.
+- `npm run build` creates an NSIS installer on Windows or a Debian package on Linux. Use `npm run build -- --no-bundle` for the release executable or [start-windows-aac.cmd](start-windows-aac.cmd) to build and launch the release executable on Windows.
+- Rust tests cover PCM and ASIO packing, DSD conversion and seeking, DoP markers, native DSD bit order, DST frame seeking, nonblocking conversion read-ahead, plugin ordering, instance independence, Wasmi fuel exhaustion, vectorscope transport, and FFT channel separation, DC removal, mode switching, and stale-frame handling. Run the separate [codec fixture suite](README.md#verification) for decoded PCM, seeking, and tag or artwork changes.
 - On hardware, exercise direct PCM and a rejected format on WASAPI or ALSA. For ASIO, exercise sample-preserving PCM, driver-required conversion, and native DSD when the driver supports it. For DoP, verify DAC lock and PCM fallback on an unsupported carrier. Type-checking and hardware playback are separate checks. Use digital loopback capture to compare samples beyond the driver boundary.
 - For plugin changes, compare analyzers placed before and after a DSP stage and check independent settings in separate windows. Verify plugin bypass on DoP and native DSD when changing the playback chain.
+- For FFT changes, play a 750 Hz tone at 48 kHz. Check for bin 32 in Live and bin 128 in Measurement, with Nyquist at 24 kHz in both. Check Left and Right separately, switch modes while frozen, and verify that the display resumes with the new bin count. Check the Log floors of −140 dBFS for 16-bit PCM and −160 dBFS for 24-bit PCM.
 - Generated fixtures, compiled plugin examples, and build outputs are ignored by source control. See [Reclaim build space](README.md#reclaim-build-space) before clearing Cargo artifacts if you need to keep a local executable or installer.

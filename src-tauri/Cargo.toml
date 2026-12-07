@@ -11,7 +11,6 @@ tauri-build = { version = "2", optional = true , features = [] }
 [features]
 default = ["desktop"]
 desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog"]
-aac = ["symphonia/aac"]
 
 [dependencies]
 anyhow = "1"
@@ -23,7 +22,7 @@ lofty = "0.26"
 rubato = "5.0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-symphonia = { version = "0.5.5", default-features = false, features = ["aiff", "alac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
+symphonia = { version = "0.5.5", default-features = false, features = ["aac", "aiff", "alac", "flac", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 symphonia-metadata = "0.5.5"
 tauri = { version = "2", optional = true , features = [] }
 tauri-plugin-dialog = { version = "2", optional = true }
@@ -33,7 +32,7 @@ wasmi = { version = "0.46", default-features = false, features = ["std"] }
 dsd-file = { version = "0.1.0", features = ["write"] }
 wat = "1"
 
-# These decoders run on the audio thread, including in development builds.
+# Keep audio decoding and WebAssembly processing optimized in development builds.
 [profile.dev.package.dsd-pcm]
 opt-level = 3
 
@@ -44,6 +43,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.rustfft]
+opt-level = 3
+
+[profile.dev.package.wasmi]
 opt-level = 3
 
 [target.'cfg(windows)'.dependencies]

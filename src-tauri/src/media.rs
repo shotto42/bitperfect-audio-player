@@ -13,10 +13,7 @@ use serde::Serialize;
 use symphonia::{
     core::{
         audio::{AudioBufferRef, SampleBuffer},
-        codecs::{
-            CODEC_TYPE_AAC, CODEC_TYPE_ALAC, CODEC_TYPE_NULL, CodecParameters, Decoder,
-            DecoderOptions,
-        },
+        codecs::{CODEC_TYPE_ALAC, CODEC_TYPE_NULL, CodecParameters, Decoder, DecoderOptions},
         errors::Error,
         formats::{FormatOptions, FormatReader, SeekMode, SeekTo},
         io::MediaSourceStream,
@@ -33,22 +30,8 @@ use symphonia_metadata::id3v2::Id3v2Reader;
 use crate::dsd::{self, DsdFile};
 
 pub const EXTENSIONS: &[&str] = &[
-    "flac",
-    "m4a",
-    "alac",
-    "wav",
-    "wave",
-    "aiff",
-    "aif",
-    "aifc",
-    "mp3",
-    "ogg",
-    "oga",
-    "mp4",
-    "dsf",
-    "dff",
-    #[cfg(feature = "aac")]
-    "aac",
+    "flac", "m4a", "alac", "wav", "wave", "aiff", "aif", "aifc", "mp3", "ogg", "oga", "mp4", "dsf",
+    "dff", "aac",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -253,9 +236,6 @@ impl Source {
             .context("No audio track found")?;
         let track_id = track.id;
         let container = track.codec_params.clone();
-        if !cfg!(feature = "aac") && container.codec == CODEC_TYPE_AAC {
-            bail!("This file contains AAC audio. An AAC-enabled build is required to play AAC-LC.");
-        }
         let decoder = get_codecs()
             .make(&container, &DecoderOptions::default())
             .context("Unsupported audio codec")?;
@@ -564,32 +544,19 @@ mod tests {
                 }
             }
         }
-        for extension in [
-            "mp3",
-            "ogg",
-            #[cfg(feature = "aac")]
-            "aac",
-        ] {
+        for extension in ["mp3", "ogg", "aac"] {
             let (format, decoded) = decode(&root.join(format!("lossy.{extension}")));
             assert!(format.floating && format.rate == 48_000 && !decoded.is_empty());
         }
         let aac_m4a = root.join("aac-lc.m4a");
-        if cfg!(feature = "aac") {
-            let (format, decoded) = decode(&aac_m4a);
-            assert!(format.floating && format.rate == 48_000 && !decoded.is_empty());
-            assert_eq!(inspect(&aac_m4a).unwrap().codec, "AAC");
-        } else {
-            assert!(matches!(
-                inspect(&aac_m4a),
-                Err(error) if error.to_string().contains("AAC-enabled build")
-            ));
-        }
+        let (format, decoded) = decode(&aac_m4a);
+        assert!(format.floating && format.rate == 48_000 && !decoded.is_empty());
+        assert_eq!(inspect(&aac_m4a).unwrap().codec, "AAC");
         for name in [
             "lossless-24.flac",
             "lossless-24.m4a",
             "tagged.wav",
             "tagged.aiff",
-            #[cfg(feature = "aac")]
             "aac-lc.m4a",
         ] {
             let tagged = root.join(name);

@@ -1,4 +1,4 @@
-use std::{fs::File, io::Read, path::Path};
+use std::{fs::File, io::Read, path::Path, sync::Arc};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,11 @@ mod scope;
 use scope::{ScopeBuffer, ScopeSnapshot};
 #[cfg(feature = "desktop")]
 pub use scope::{ScopeCursor, ScopeTrace};
+
+#[path = "plugin_spectrum.rs"]
+mod spectrum;
+pub use spectrum::SpectrumFrame;
+use spectrum::{Spectrum, SpectrumWorker};
 
 pub const BLOCK_FRAMES: usize = 512;
 const MAX_CHANNELS: usize = 32;
@@ -39,6 +44,8 @@ pub struct Control {
     label: String,
     #[serde(default)]
     unit: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    choices: Vec<String>,
     min: f32,
     max: f32,
     step: f32,
@@ -50,6 +57,8 @@ struct Panel {
     name: Option<String>,
     #[serde(default)]
     scope: bool,
+    #[serde(default)]
+    spectrum: bool,
     #[serde(default)]
     meters: Vec<Meter>,
     #[serde(default)]
@@ -68,8 +77,19 @@ pub struct PluginView {
     pub scope: bool,
     #[serde(skip)]
     scope_data: Option<ScopeSnapshot>,
+    pub spectrum: bool,
+    spectrum_channels: bool,
+    #[serde(skip)]
+    spectrum_data: Option<Arc<SpectrumFrame>>,
     meters: Vec<Meter>,
     controls: Vec<Control>,
+}
+
+#[cfg(feature = "desktop")]
+impl PluginView {
+    pub fn spectrum_frame(&self) -> Option<SpectrumFrame> {
+        self.spectrum_data.as_deref().cloned()
+    }
 }
 
 type Process = TypedFunc<(i32, i32, i32, i32, i32, i32), i32>;
@@ -82,6 +102,16 @@ pub struct PluginDefinition {
 pub struct Plugin {
     pub view: PluginView,
     pub instance_number: usize,
+    runtime: Runtime,
+}
+
+enum Runtime {
+    Inline(Box<PluginInstance>),
+    Spectrum(SpectrumWorker),
+    Bypassed,
+}
+
+struct PluginInstance {
     store: Store<StoreLimits>,
     memory: Memory,
     ptr: usize,
@@ -90,6 +120,7 @@ pub struct Plugin {
     param: Option<TypedFunc<(i32, f32), ()>>,
     reset: Option<TypedFunc<(), ()>>,
     scope: Option<ScopeBuffer>,
+    spectrum: Option<Spectrum>,
 }
 
 impl PluginDefinition {
@@ -132,6 +163,10 @@ impl PluginDefinition {
             panel.meters.len() <= MAX_UI_ITEMS && panel.controls.len() <= MAX_UI_ITEMS,
             "Too many plugin interface elements"
         );
+        ensure!(
+            !(panel.scope && panel.spectrum),
+            "Plugin may declare either a scope or a spectrum"
+        );
         for meter in &panel.meters {
             ensure!(
                 meter.min.is_finite() && meter.max.is_finite() && meter.min < meter.max,
@@ -148,13 +183,24 @@ impl PluginDefinition {
                     && control.step > 0.0,
                 "Invalid control range"
             );
+            if !control.choices.is_empty() {
+                ensure!(
+                    (2..=MAX_UI_ITEMS).contains(&control.choices.len())
+                        && control.choices.iter().all(|label| !label.trim().is_empty())
+                        && control.min == 0.0
+                        && control.max == (control.choices.len() - 1) as f32
+                        && control.step == 1.0
+                        && control.value.fract() == 0.0,
+                    "Invalid control choices"
+                );
+            }
         }
 
         let name = panel
             .name
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| filename.to_owned());
-        let template = PluginView {
+        let mut view = PluginView {
             id: 0,
             name,
             instance_number: None,
@@ -162,20 +208,34 @@ impl PluginDefinition {
             error: None,
             scope: panel.scope,
             scope_data: None,
+            spectrum: panel.spectrum,
+            spectrum_channels: false,
+            spectrum_data: None,
             meters: panel.meters,
             controls: panel.controls,
         };
-        let view = Plugin::instantiate(&module, template)?.view;
+        PluginInstance::instantiate(&module, &mut view)?;
         Ok(Self { module, view })
     }
 
     pub fn instantiate(&self) -> Result<Plugin> {
-        Plugin::instantiate(&self.module, self.view.clone())
+        let mut view = self.view.clone();
+        let instance = PluginInstance::instantiate(&self.module, &mut view)?;
+        let runtime = if view.spectrum {
+            Runtime::Spectrum(SpectrumWorker::spawn(instance, view.clone())?)
+        } else {
+            Runtime::Inline(Box::new(instance))
+        };
+        Ok(Plugin {
+            view,
+            instance_number: 0,
+            runtime,
+        })
     }
 }
 
-impl Plugin {
-    fn instantiate(module: &Module, mut view: PluginView) -> Result<Self> {
+impl PluginInstance {
+    fn instantiate(module: &Module, view: &mut PluginView) -> Result<Self> {
         let engine = module.engine();
         let limits = StoreLimitsBuilder::new()
             .memory_size(MAX_MEMORY)
@@ -245,6 +305,45 @@ impl Plugin {
         } else {
             None
         };
+        let spectrum = if view.spectrum {
+            ensure!(!view.effect, "Spectrum plugins must be analyzers");
+            ensure!(reset.is_some(), "Spectrum plugins must export reset");
+            let spectrum_ptr = instance
+                .get_typed_func::<(), i32>(&store, "spectrum_ptr")?
+                .call(&mut store, ())? as u32 as usize;
+            let max_bins = if instance.get_export(&store, "spectrum_max_bins").is_some() {
+                Some(
+                    instance
+                        .get_typed_func::<(), i32>(&store, "spectrum_max_bins")?
+                        .call(&mut store, ())? as usize,
+                )
+            } else {
+                None
+            };
+            let channels_ptr = if instance
+                .get_export(&store, "spectrum_channels_ptr")
+                .is_some()
+            {
+                Some(
+                    instance
+                        .get_typed_func::<(), i32>(&store, "spectrum_channels_ptr")?
+                        .call(&mut store, ())? as u32 as usize,
+                )
+            } else {
+                None
+            };
+            view.spectrum_channels = channels_ptr.is_some();
+            Some(Spectrum::new(
+                spectrum_ptr,
+                channels_ptr,
+                max_bins,
+                ptr..ptr + BUFFER_BYTES,
+                memory.data_size(&store),
+                instance.get_typed_func(&store, "spectrum")?,
+            )?)
+        } else {
+            None
+        };
         if let Some(param) = &param {
             for (index, control) in view.controls.iter().enumerate() {
                 store.set_fuel(20_000)?;
@@ -252,8 +351,6 @@ impl Plugin {
             }
         }
         Ok(Self {
-            view,
-            instance_number: 0,
             store,
             memory,
             ptr,
@@ -262,15 +359,13 @@ impl Plugin {
             param,
             reset,
             scope,
+            spectrum,
         })
     }
 
-    pub fn reset(&mut self) -> Result<()> {
+    fn reset(&mut self) -> Result<()> {
         if let Some(scope) = &mut self.scope {
             scope.reset();
-        }
-        for meter in &mut self.view.meters {
-            meter.value = None;
         }
         if let Some(reset) = &self.reset {
             self.store.set_fuel(20_000)?;
@@ -279,40 +374,21 @@ impl Plugin {
         Ok(())
     }
 
-    pub fn snapshot(&mut self) -> PluginView {
-        if let Some(scope) = &self.scope {
-            scope.publish(&mut self.view.scope_data);
-        }
-        self.view.clone()
-    }
-
-    pub fn set_param(&mut self, index: usize, value: f32) -> Result<()> {
-        let control = self
-            .view
-            .controls
-            .get_mut(index)
-            .context("Unknown plugin control")?;
-        ensure!(
-            value.is_finite() && (control.min..=control.max).contains(&value),
-            "Plugin control is out of range"
-        );
+    fn set_param(&mut self, index: usize, value: f32) -> Result<()> {
         let param = self.param.as_ref().context("Plugin has no controls")?;
         self.store.set_fuel(20_000)?;
         param.call(&mut self.store, (index as i32, value))?;
-        control.value = value;
         Ok(())
     }
 
-    pub fn run(&mut self, input: &[i32], format: Format, output: &mut Vec<i32>) -> Result<()> {
+    fn run(
+        &mut self,
+        input: &[i32],
+        format: Format,
+        output: &mut Vec<i32>,
+        view: &mut PluginView,
+    ) -> Result<()> {
         let channels = format.channels as usize;
-        ensure!(
-            (1..=MAX_CHANNELS).contains(&channels),
-            "Plugin does not support this channel count"
-        );
-        ensure!(
-            input.len().is_multiple_of(channels) && input.len() <= BLOCK_FRAMES * channels,
-            "Invalid PCM block size"
-        );
         let length = std::mem::size_of_val(input);
         let range = self.ptr..self.ptr + length;
         let buffer = &mut self.memory.data_mut(&mut self.store)[range.clone()];
@@ -335,7 +411,7 @@ impl Plugin {
         ensure!(code == 0, "Plugin returned error {code}");
 
         if let Some(meter) = &self.meter {
-            for (index, data) in self.view.meters.iter_mut().enumerate() {
+            for (index, data) in view.meters.iter_mut().enumerate() {
                 self.store.set_fuel(12_000)?;
                 let value = meter.call(&mut self.store, index as i32)?;
                 data.value = value.is_finite().then_some(value);
@@ -344,7 +420,7 @@ impl Plugin {
         if let Some(scope) = &mut self.scope {
             scope.capture(self.memory.data(&self.store), frames);
         }
-        if self.view.effect {
+        if view.effect {
             let buffer = &self.memory.data(&self.store)[range];
             output.extend(buffer.as_chunks::<4>().0.iter().map(|bytes| {
                 let word = i32::from_le_bytes(*bytes);
@@ -356,13 +432,91 @@ impl Plugin {
         }
         Ok(())
     }
+}
+
+impl Plugin {
+    pub fn reset(&mut self) -> Result<()> {
+        self.view.clear_measurements();
+        match &mut self.runtime {
+            Runtime::Inline(instance) => instance.reset(),
+            Runtime::Spectrum(worker) => {
+                worker.reset();
+                Ok(())
+            }
+            Runtime::Bypassed => Ok(()),
+        }
+    }
+
+    pub fn snapshot(&mut self) -> PluginView {
+        match &mut self.runtime {
+            Runtime::Inline(instance) => {
+                if let Some(scope) = &instance.scope {
+                    scope.publish(&mut self.view.scope_data);
+                }
+            }
+            Runtime::Spectrum(worker) => {
+                if let Err(error) = worker.publish(&mut self.view) {
+                    self.bypass_after_error(error);
+                }
+            }
+            Runtime::Bypassed => (),
+        }
+        self.view.clone()
+    }
+
+    pub fn set_param(&mut self, index: usize, value: f32) -> Result<()> {
+        let control = self
+            .view
+            .controls
+            .get_mut(index)
+            .context("Unknown plugin control")?;
+        ensure!(
+            value.is_finite()
+                && (control.min..=control.max).contains(&value)
+                && (control.choices.is_empty() || value.fract() == 0.0),
+            "Plugin control is out of range"
+        );
+        match &mut self.runtime {
+            Runtime::Inline(instance) => instance.set_param(index, value)?,
+            Runtime::Spectrum(worker) => worker.set_param(index, value)?,
+            Runtime::Bypassed => return Ok(()),
+        }
+        control.value = value;
+        Ok(())
+    }
+
+    pub fn run(&mut self, input: &[i32], format: Format, output: &mut Vec<i32>) -> Result<()> {
+        let channels = format.channels as usize;
+        ensure!(
+            (1..=MAX_CHANNELS).contains(&channels),
+            "Plugin does not support this channel count"
+        );
+        ensure!(
+            input.len().is_multiple_of(channels) && input.len() <= BLOCK_FRAMES * channels,
+            "Invalid PCM block size"
+        );
+        match &mut self.runtime {
+            Runtime::Inline(instance) => instance.run(input, format, output, &mut self.view),
+            Runtime::Spectrum(worker) => {
+                worker.capture(input, format, &mut self.view);
+                Ok(())
+            }
+            Runtime::Bypassed => Ok(()),
+        }
+    }
 
     pub fn bypass_after_error(&mut self, error: anyhow::Error) {
         self.view.error = Some(error.to_string());
-        if let Some(scope) = &mut self.scope {
-            scope.reset();
-        }
-        for meter in &mut self.view.meters {
+        self.runtime = Runtime::Bypassed;
+        self.view.clear_measurements();
+    }
+}
+
+impl PluginView {
+    fn clear_measurements(&mut self) {
+        self.scope_data = None;
+        self.spectrum_data = None;
+        for meter in &mut self.meters {
             meter.value = None;
         }
     }
@@ -406,6 +560,12 @@ pub fn process_chain(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use spectrum::SPECTRUM_BINS;
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
 
     const PCM: Format = Format {
         rate: 96_000,
@@ -495,6 +655,218 @@ mod tests {
         assert_eq!(plugin.view.meters[0].value, Some(1.0));
         assert_eq!(plugin.view.meters[1].value, Some(0.0));
         assert!(output.is_empty());
+    }
+
+    fn fft_definition() -> PluginDefinition {
+        PluginDefinition::from_bytes(
+            &wat::parse_str(include_str!("../../plugins/fft.wat")).unwrap(),
+            "fft",
+        )
+        .unwrap()
+    }
+
+    fn fft_bins(
+        plugin: &mut Plugin,
+        sample_rate: u32,
+        bit_depth: Option<u32>,
+        bin_count: usize,
+    ) -> [Vec<f32>; 3] {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let frame = loop {
+            let view = plugin.snapshot();
+            assert!(view.error.is_none(), "{:?}", view.error);
+            if let Some(frame) = view
+                .spectrum_data
+                .filter(|frame| frame.bin_count == bin_count)
+            {
+                break frame;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Spectrum worker produced no FFT with {bin_count} bins"
+            );
+            thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(frame.sample_rate, sample_rate);
+        assert_eq!(frame.bit_depth, bit_depth);
+        let both = STANDARD.decode(&frame.bins).unwrap();
+        let channels = STANDARD
+            .decode(frame.channel_bins.as_ref().unwrap())
+            .unwrap();
+        let bytes_per_spectrum = bin_count * size_of::<f32>();
+        assert_eq!(both.len(), bytes_per_spectrum);
+        assert_eq!(channels.len(), 2 * bytes_per_spectrum);
+        let (left, right) = channels.split_at(bytes_per_spectrum);
+        [both.as_slice(), left, right].map(|bytes| {
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .map(f32::from_le_bytes)
+                .collect()
+        })
+    }
+
+    #[test]
+    fn fft_uses_latest_pcm_at_the_stream_rate_and_preserves_samples() {
+        const SIZE: usize = SPECTRUM_BINS * 2;
+        const TONE_BIN: usize = 32;
+        const LEFT_BIN: usize = 64;
+        const RIGHT_BIN: usize = 96;
+        let definition = fft_definition();
+        assert!(definition.view.spectrum_channels);
+        let mut plugin = definition.instantiate().unwrap();
+        let mut output = Vec::new();
+        let mut stage = Vec::new();
+        let integer = Format {
+            rate: 48_000,
+            ..PCM
+        };
+        let stereo: Vec<_> = (0..SIZE + 101)
+            .flat_map(|index| {
+                let phase = std::f64::consts::TAU * index as f64 / SIZE as f64;
+                let tone = 0.5 * (phase * TONE_BIN as f64).cos();
+                let left = 0.125 * (phase * LEFT_BIN as f64).sin();
+                let right = 0.25 * (phase * RIGHT_BIN as f64).sin();
+                [tone + left + 0.25, -tone + right + 0.125]
+                    .map(|sample| ((sample * f64::from(1 << 23)).round() as i32) << 8)
+            })
+            .collect();
+        for block in stereo.chunks(398) {
+            process_chain(
+                std::slice::from_mut(&mut plugin),
+                block,
+                integer,
+                &mut output,
+                &mut stage,
+            );
+            assert!(output.is_empty());
+            assert!(stage.is_empty());
+            assert!(plugin.snapshot().error.is_none());
+        }
+        let [spectrum, left, right] = fft_bins(&mut plugin, 48_000, Some(24), SPECTRUM_BINS);
+        let peak = spectrum
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1));
+        assert_eq!(peak.unwrap().0 + 1, TONE_BIN);
+        assert!((spectrum[TONE_BIN - 1] - 0.5).abs() < 1e-6);
+        assert!((spectrum[TONE_BIN] - 0.25).abs() < 1e-6);
+        assert!(spectrum[0] < 1e-6);
+        assert!(spectrum[SPECTRUM_BINS - 1] < 1e-6);
+        assert!((left[LEFT_BIN - 1] - 0.125).abs() < 1e-6);
+        assert!(right[LEFT_BIN - 1] < 1e-6);
+        assert!((right[RIGHT_BIN - 1] - 0.25).abs() < 1e-6);
+        assert!(left[RIGHT_BIN - 1] < 1e-6);
+        assert!((spectrum[RIGHT_BIN - 1] - 0.25 * std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+
+        let sixteen_bit = Format {
+            depth: 16,
+            ..integer
+        };
+        let constant = [0x4000_0000; BLOCK_FRAMES * 2];
+        for _ in 0..SIZE / BLOCK_FRAMES {
+            plugin.run(&constant, sixteen_bit, &mut output).unwrap();
+        }
+        assert!(
+            fft_bins(&mut plugin, 48_000, Some(16), SPECTRUM_BINS)
+                .iter()
+                .flatten()
+                .all(|bin| *bin == 0.0)
+        );
+
+        let mono = Format {
+            channels: 1,
+            mask: 1,
+            depth: 32,
+            floating: true,
+            ..PCM
+        };
+        let floating: Vec<_> = (0..SIZE)
+            .map(|index| {
+                (if index.is_multiple_of(2) {
+                    0.75_f32
+                } else {
+                    -0.75
+                })
+                .to_bits() as i32
+            })
+            .collect();
+        for (index, block) in floating.chunks(BLOCK_FRAMES).enumerate() {
+            plugin.run(block, mono, &mut output).unwrap();
+            if index < 3 {
+                assert!(plugin.snapshot().spectrum_data.is_none());
+            }
+        }
+        for spectrum in fft_bins(&mut plugin, 96_000, None, SPECTRUM_BINS) {
+            assert!((spectrum[SPECTRUM_BINS - 1] - 0.75).abs() < 1e-6);
+            assert!(spectrum[0] < 1e-6);
+        }
+        assert!(output.is_empty());
+
+        plugin.reset().unwrap();
+        assert!(plugin.snapshot().spectrum_data.is_none());
+        let constant = [0.25_f32.to_bits() as i32; BLOCK_FRAMES];
+        for _ in 0..SIZE / BLOCK_FRAMES {
+            plugin.run(&constant, mono, &mut output).unwrap();
+        }
+        assert!(
+            fft_bins(&mut plugin, 96_000, None, SPECTRUM_BINS)
+                .iter()
+                .flatten()
+                .all(|bin| *bin == 0.0)
+        );
+    }
+
+    #[test]
+    fn fft_removes_the_low_bin_artifact_and_resolves_off_bin_tones_in_measurement_mode() {
+        const BIN_COUNT: usize = 4096;
+        let mut plugin = fft_definition().instantiate().unwrap();
+        let mono = Format {
+            rate: 44_100,
+            channels: 1,
+            mask: 1,
+            depth: 16,
+            ..PCM
+        };
+        let samples: Vec<_> = (0..2 * BIN_COUNT)
+            .map(|index| {
+                let phase = std::f64::consts::TAU * 1000.0 * index as f64 / f64::from(mono.rate);
+                ((0.8 * phase.sin() + 0.125) * 32768.0).round() as i32 * (1 << 16)
+            })
+            .collect();
+        let (first, rest) = samples.split_at(2 * SPECTRUM_BINS);
+        let mut output = Vec::new();
+        for block in first.chunks(BLOCK_FRAMES) {
+            plugin.run(block, mono, &mut output).unwrap();
+        }
+        let [live, _, _] = fft_bins(&mut plugin, mono.rate, Some(16), SPECTRUM_BINS);
+        assert!(live[0] < 2e-5, "unexpected low bin: {}", live[0]);
+        assert!(live[55] > 2e-4, "expected Hann leakage near 1.2 kHz");
+
+        assert!(plugin.set_param(0, 0.5).is_err());
+        plugin.set_param(0, 1.0).unwrap();
+        for block in rest.chunks(BLOCK_FRAMES) {
+            plugin.run(block, mono, &mut output).unwrap();
+        }
+        let [measurement, left, right] = fft_bins(&mut plugin, mono.rate, Some(16), BIN_COUNT);
+        let (peak, amplitude) = measurement
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .unwrap();
+        assert_eq!(peak + 1, 186);
+        assert!((amplitude - 0.8).abs() < 0.03);
+        assert!(measurement[222] < live[55] * 0.1);
+        assert!((left[peak] - amplitude).abs() < 1e-6);
+        assert!((right[peak] - amplitude).abs() < 1e-6);
+        assert!(output.is_empty());
+
+        plugin.set_param(0, 0.0).unwrap();
+        let [resumed, _, _] = fft_bins(&mut plugin, mono.rate, Some(16), SPECTRUM_BINS);
+        assert!(resumed[0] < 2e-5);
+        assert!(resumed[45] > 0.65);
     }
 
     #[test]

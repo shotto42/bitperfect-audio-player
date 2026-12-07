@@ -8,11 +8,11 @@ if exist "%~dp0.tooling\cargo\bin\cargo.exe" (
 )
 
 set "CARGO_TARGET_DIR=%~dp0src-tauri\target"
-cargo build --locked --manifest-path "%~dp0src-tauri\Cargo.toml" --features aac
+cargo build --release --locked --manifest-path "%~dp0src-tauri\Cargo.toml" --features tauri/custom-protocol
 if errorlevel 1 (
-    echo Bitstream could not build with AAC support. 1>&2
+    echo Bitstream could not build. 1>&2
     pause
     exit /b 1
 )
 
-start "Bitstream AAC" /D "%CARGO_TARGET_DIR%\debug" "%CARGO_TARGET_DIR%\debug\bitstream-player.exe"
+start "Bitstream" /D "%CARGO_TARGET_DIR%\release" "%CARGO_TARGET_DIR%\release\bitstream-player.exe"

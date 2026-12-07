@@ -19,11 +19,10 @@ Use `npm run build` on Windows for an NSIS installer or on Linux for a Debian pa
 
 ### Launch a local build
 
-The PowerShell and Linux launchers use the executable under `src-tauri/target/release/`.
+The launchers use the executable under `src-tauri/target/release/`.
 
-- **Windows PowerShell** — Run `.\start-windows.ps1`. Add `-CreateShortcut` to generate `Bitstream.lnk` with the Bitstream icon.
-- **Windows with AAC** — Run `.\start-windows-aac.cmd` to build and launch an AAC-enabled debug executable. The launcher uses the Rust toolchain under `.tooling/` if it is present.
-- **Linux** — Run `sh ./start-linux.sh`. Add `--create-shortcut` to generate `Bitstream.desktop` with the Bitstream icon. Some file managers ask you to allow launching the desktop entry.
+- **Windows** — Run `.\start-windows-aac.cmd` to build and launch the release executable. The launcher uses the Rust toolchain under `.tooling/` if it is present. Use `.\start-windows.ps1` to launch an existing release build or add `-CreateShortcut` to create `Bitstream.lnk`.
+- **Linux** — Build the release executable with `npm run build -- --no-bundle`, then run `sh ./start-linux.sh`. Add `--create-shortcut` to generate `Bitstream.desktop` with the Bitstream icon. Some file managers ask you to allow launching the desktop entry.
 
 The shortcuts use absolute paths. Generate them again if you move the checkout.
 
@@ -38,7 +37,7 @@ With Bitstream closed and builds stopped, run `cargo clean --manifest-path src-t
 - Choose a DAC or sound card under **Audio output → Output device**. Use **Refresh audio devices** after connecting a device. On 64-bit Windows, the list groups WASAPI endpoints and installed ASIO drivers. On Linux, it lists the system default and ALSA hardware outputs. Changing the output during playback reopens the track at its current position.
 - The signal indicator shows the active route and backend, including **Bit-perfect**, **DSP active**, **OS audio fallback**, or **ASIO PCM conversion** for PCM. The output panel gives the reason when the device requires conversion or an output fails.
 - If an ASIO driver offers only 16-bit PCM, Bitstream plays converted DSD at 16 bits and reports the output depth. To retain all 24 bits of the conversion, choose a format with at least 24 bits in **ASIO settings**. On the Pioneer U‑05, the **32/32 Bits** setting is a compatible choice. [Pioneer ASIO setup](https://www.hysolid.com/howto.html)
-- Track details include the codec, sample rate, source bit depth where available, title, artist, album, and embedded cover.
+- The play queue shows each track's codec, sample rate, and source bit depth where available. The selected track's details also show its title, artist, album, and embedded cover.
 
 ### DSD playback
 
@@ -64,19 +63,13 @@ WASAPI exclusive and raw ALSA are attempted for 16- and 24-bit integer PCM at th
 
 ### Formats and dependencies
 
-Symphonia decodes FLAC, M4A with Apple Lossless (ALAC), WAV, AIFF, MP3, and Ogg Vorbis. Bitstream keeps lossless integer PCM in the integer domain. WASAPI and ALSA use their system routes for floating-point audio. ASIO can preserve floating-point samples when the driver provides a floating-point format. [Symphonia](https://github.com/pdeljanov/Symphonia)
+Standard builds use Symphonia to decode FLAC, Apple Lossless (ALAC) in M4A, AAC-LC in M4A, MP4, and ADTS, WAV, AIFF, MP3, and Ogg Vorbis. Bitstream keeps lossless integer PCM in the integer domain. WASAPI and ALSA use their system routes for floating-point audio. ASIO can preserve floating-point samples when the driver provides a floating-point format. [Symphonia](https://github.com/pdeljanov/Symphonia) · [AAC decoder source](https://github.com/pdeljanov/Symphonia/tree/v0.5.5/symphonia-codec-aac) · [AAC patent licensing program](https://www.via-la.com/licensing-programs/aac/)
 
 DSD playback recognizes DSD64, DSD128, DSD256, DSD512, and DSD1024 in the 44.1 kHz and 48 kHz rate families. Playback depends on the decoder, selected mode, and output device. The PCM converter uses Rubato for resampling between the two rate families. [DSD file reader](https://docs.rs/dsd-file) · [DST decoder](https://docs.rs/dsd-dst) · [DSD converter](https://docs.rs/dsd-pcm)
 
 Bitstream reads embedded tags and artwork, including ID3 in DSF and DFF. It uses Lofty as a fallback for WAV and AIFF metadata. [Lofty](https://github.com/Serial-ATA/lofty-rs)
 
 Bitstream opens WASAPI and ALSA through their Rust bindings and uses the installed driver for ASIO. Wasmi runs WebAssembly plugins. FFmpeg is used only to generate verification fixtures. [wasapi](https://github.com/HEnquist/wasapi-rs) · [alsa](https://github.com/diwic/alsa-rs) · [Wasmi](https://github.com/wasmi-labs/wasmi)
-
-M4A can also store AAC audio. AAC-LC decoding is an opt-in Cargo feature because of AAC decoder patent licensing considerations. Builds with `--features aac` accept AAC-LC in M4A, MP4, and ADTS. Bitstream identifies AAC audio on import and shows a message if the feature is disabled. AAC support is decoder-only. [Apple's M4A export options](https://support.apple.com/guide/logicpro/lgcp9e3dfedf/mac) · [AAC decoder source](https://github.com/pdeljanov/Symphonia/tree/v0.5.5/symphonia-codec-aac) · [AAC patent licensing program](https://www.via-la.com/licensing-programs/aac/)
-
-```sh
-npm run dev -- --features aac
-```
 
 ## Plugins
 
@@ -86,13 +79,28 @@ Drag an available plugin to any position in the active chain, or use its **+** b
 
 PCM flows through up to eight active instances from top to bottom, including DSD converted to PCM. Analyzers measure the signal at their position and pass it through unchanged. DSP plugins pass their processed output to the next entry. You can add the same plugin multiple times and place separate analyzers before and after a DSP effect. Multiple active copies show matching instance numbers in the chain and in their windows. Each copy keeps its number when you reorder the chain. Double-click an available entry to preview its controls or an active entry to open its live meters and settings in a resizable window. Double-click the active entry again to focus its window. Choose **Back to player** to return to the queue while the plugin windows remain open.
 
-Compile the included sample-peak meter, gain effect, and vectorscope into the project's `plugins/` folder.
+Compile the supplied sample-peak meter, gain effect, vectorscope, and FFT sources into loadable `.wasm` modules in the checkout's `plugins/` folder. For an installed copy, place the compiled modules in the folder shown under **Available plugins**.
 
 ```sh
-cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin -- plugins/sample-peak.wat plugins/gain.wat plugins/vectorscope.wat
+cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin -- plugins/sample-peak.wat plugins/gain.wat plugins/vectorscope.wat plugins/fft.wat
 ```
 
-Activate **Vectorscope** and double-click its active entry to view the stereo trace, correlation, and balance. **Linear** shows the standard Mid/Side diamond, and **Log** enlarges quieter signals. Choose **Line** to connect consecutive samples or **Dots** to show each sample on its own. Adjust **Glow time** from 50 ms to 2 s, or move the slider all the way right to **Hold** the trace. Use **Freeze** to pause the display or **Clear** to erase the trace.
+### Vectorscope
+
+Open an active **Vectorscope** to view the stereo trace, correlation, and balance. **Linear** shows the standard Mid/Side diamond, and **Log** enlarges quieter signals. Choose **Line** to connect consecutive samples or **Dots** to show each sample on its own. Adjust **Glow time** from 50 ms to 2 s, or move the slider all the way right to **Hold** the trace. Use **Freeze** to pause the display or **Clear** to erase the trace.
+
+### FFT
+
+Open an active **FFT** to view the spectrum from the first nonzero bin through Nyquist, half the current PCM sample rate. New instances default to **Live**, and the window opens with **Log** and **Both** selected. Choose the transform from **FFT mode**.
+
+| Mode | FFT size and window | Plotted bins | Bin spacing at 44.1 kHz | Updates per second |
+|---|---|---:|---:|---:|
+| Live | 2,048 samples, Hann | 1,024 | 21.53 Hz | Up to 20 |
+| Measurement | 8,192 samples, four-term Blackman–Harris | 4,096 | 5.38 Hz | Up to 10 |
+
+Measurement uses a longer window to resolve more detail and reduce leakage from strong tones. **Log** displays amplitude in dBFS, with a floor of −140 dBFS for 16-bit PCM, −160 dBFS for 24-bit PCM, and −100 dBFS for other PCM formats. **Linear** displays amplitude as a percentage of full scale.
+
+**Both** combines the first two channels by power so that opposite-polarity signals remain visible. Choose **Left** or **Right** to inspect one channel. On mono input, all three choices show the same spectrum. **Freeze** holds the displayed frame while playback continues. You can inspect another channel of that frame or press **Freeze** again to resume updates.
 
 See [the plugin development guide](docs/PLUGIN.md) to write a plugin and [AGENTS.md](AGENTS.md) for the application architecture. The source license is in [LICENSE](LICENSE). Dependencies retain their own licenses, including Symphonia's MPL-2.0.
 
@@ -103,14 +111,17 @@ cargo fmt --manifest-path src-tauri/Cargo.toml --check
 cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-features --all-targets -- -D warnings
 cargo test --locked --manifest-path src-tauri/Cargo.toml --all-features
 node --check frontend/app.js
+node --check frontend/plugin-interface.js
 node --check frontend/plugin-window.js
+node --check frontend/plugin-scope.js
+node --check frontend/plugin-spectrum.js
 ```
 
 The codec fixture suite uses Python and FFmpeg to generate test files for decoded samples, seeking, tags, and artwork. On Linux, run these commands from the project root.
 
 ```sh
 python3 scripts/generate-fixtures.py .tooling/fixtures
-BITSTREAM_FIXTURES="$PWD/.tooling/fixtures" cargo test --locked --manifest-path src-tauri/Cargo.toml --features aac codec_fixtures -- --ignored
+BITSTREAM_FIXTURES="$PWD/.tooling/fixtures" cargo test --locked --manifest-path src-tauri/Cargo.toml codec_fixtures -- --ignored
 ```
 
 For DSD conversion, seeking, DoP packing, and native DSD packing, run the Rust tests above. On hardware, check the backend shown in Bitstream and the rate reported by the DAC. For direct PCM, test both 16- and 24-bit files at supported rates and use digital loopback to compare the output with the source samples. Try a rejected format on WASAPI or ALSA to exercise fallback. For DoP, confirm that the DAC locks onto DSD and that an unsupported carrier falls back to PCM. For native DSD, confirm that the ASIO driver and DAC accept the source rate.

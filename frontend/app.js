@@ -166,8 +166,11 @@ function createRow(track) {
   title.append(node("strong", null, track.title), node("span", null, artist(track) || track.filename));
   title.addEventListener("click", () => startTrack(track));
   const name = formatName(track);
-  const format = node("span", "queue-format", `${name} · ${rate(track.sampleRate)}`);
-  format.title = [name, rate(track.sampleRate), track.bitDepth ? `${track.bitDepth}-bit` : "", `${track.channels} ch`].filter(Boolean).join(" · ");
+  const depth = track.bitDepth ? ` · ${track.bitDepth}-bit` : "";
+  const resolution = `${rate(track.sampleRate)}${depth}`;
+  const format = node("span", "queue-format");
+  format.append(node("span", null, name), node("span", null, resolution));
+  format.title = `${name} · ${resolution} · ${track.channels} ch`;
   const remove = iconButton("close", `Remove ${track.title}`, "queue-remove");
   remove.addEventListener("click", () => removeTrack(track.id));
   row.append(grip, title, format, node("span", "queue-time", clock(track.duration ?? NaN)), remove);
@@ -782,12 +785,6 @@ renderQueue();
 if (tau) {
   refreshDevices(false);
   pollPlayer();
-  report(invoke("aac_enabled").then((enabled) => {
-    if (enabled) {
-      text($("m4a-format"), "M4A (ALAC, AAC-LC)");
-      $("formats").append(" · AAC-LC (ADTS)");
-    }
-  }));
   report(tau.webview.getCurrentWebview().onDragDropEvent(({ payload }) => {
     $("drop-overlay").hidden = !["enter", "over"].includes(payload.type);
     if (payload.type === "drop") ingest(payload.paths);

@@ -14,7 +14,7 @@ use tauri_plugin_dialog::DialogExt;
 use crate::{
     dsd, media, output,
     player::{ActivePluginView, Control, Message, Player, PluginAction, Snapshot},
-    plugin::{ScopeCursor, ScopeTrace},
+    plugin::{ScopeCursor, ScopeTrace, SpectrumFrame},
     plugin_catalog::PluginCatalog,
 };
 
@@ -187,11 +187,6 @@ fn playback_state(player: State<'_, Player>) -> Snapshot {
     player.snapshot()
 }
 
-#[tauri::command]
-fn aac_enabled() -> bool {
-    cfg!(feature = "aac")
-}
-
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum PlaybackDevice {
@@ -286,6 +281,8 @@ async fn open_plugin_window(
 
     let (width, height, min_width, min_height) = if plugin.plugin.scope {
         (610.0, 650.0, 345.0, 375.0)
+    } else if plugin.plugin.spectrum {
+        (720.0, 440.0, 345.0, 285.0)
     } else {
         (430.0, 290.0, 295.0, 155.0)
     };
@@ -326,6 +323,7 @@ struct PluginWindowState {
     #[serde(flatten)]
     active: ActivePluginView,
     trace: Option<ScopeTrace>,
+    spectrum: Option<SpectrumFrame>,
 }
 
 #[tauri::command]
@@ -338,12 +336,16 @@ fn plugin_window_state(
         window.close().map_err(|error| error.to_string())?;
         return Ok(None);
     };
-    let trace = if active.playing && active.plugin.error.is_none() {
-        active.plugin.scope_trace(scope_cursor)
-    } else {
-        None
-    };
-    Ok(Some(PluginWindowState { active, trace }))
+    let live = active.playing && active.plugin.error.is_none();
+    let trace = live
+        .then(|| active.plugin.scope_trace(scope_cursor))
+        .flatten();
+    let spectrum = live.then(|| active.plugin.spectrum_frame()).flatten();
+    Ok(Some(PluginWindowState {
+        active,
+        trace,
+        spectrum,
+    }))
 }
 
 #[tauri::command]
@@ -411,8 +413,7 @@ pub fn run() {
             plugin_control,
             open_plugin_window,
             plugin_window_state,
-            set_plugin_window_param,
-            aac_enabled
+            set_plugin_window_param
         ])
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, WindowEvent::Destroyed) {

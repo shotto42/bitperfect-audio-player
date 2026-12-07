@@ -297,14 +297,14 @@ function phosphor(screen, grid, beam) {
   };
 }
 
-function scopeButtons(label, choices, onSelect) {
+export function chartButtons(label, choices, onSelect, selected = choices[0][1]) {
   const group = node("div", "scope-modes");
   group.setAttribute("role", "group");
   group.setAttribute("aria-label", label);
-  const buttons = choices.map(([title, value], index) => {
+  const buttons = choices.map(([title, value]) => {
     const button = node("button", null, title);
     button.type = "button";
-    button.setAttribute("aria-pressed", String(index === 0));
+    button.setAttribute("aria-pressed", String(value === selected));
     button.addEventListener("click", () => {
       for (const option of buttons) option.setAttribute("aria-pressed", String(option === button));
       onSelect(value);
@@ -335,8 +335,8 @@ export function mountScope(panel, preview) {
   scope.append(meters);
   if (!preview) {
     const toolbar = node("div", "scope-toolbar");
-    const modes = scopeButtons("Trace scale", [["Linear", "linear"], ["Log", "log"]], display.setMode);
-    const styles = scopeButtons("Trace style", [["Line", "line"], ["Dots", "dots"]], display.setStyle);
+    const modes = chartButtons("Trace scale", [["Linear", "linear"], ["Log", "log"]], display.setMode);
+    const styles = chartButtons("Trace style", [["Line", "line"], ["Dots", "dots"]], display.setStyle);
 
     const persistence = node("label", "scope-persistence");
     const duration = node("input");
