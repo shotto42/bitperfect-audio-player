@@ -56,6 +56,8 @@ pub struct Control {
     unit: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     choices: Vec<String>,
+    #[serde(default)]
+    checkbox: bool,
     min: f32,
     max: f32,
     step: f32,
@@ -284,7 +286,16 @@ impl PluginDefinition {
                     && control.step > 0.0,
                 "Invalid control range"
             );
-            if !control.choices.is_empty() {
+            if control.checkbox {
+                ensure!(
+                    control.choices.is_empty()
+                        && control.min == 0.0
+                        && control.max == 1.0
+                        && control.step == 1.0
+                        && control.value.fract() == 0.0,
+                    "Invalid checkbox control"
+                );
+            } else if !control.choices.is_empty() {
                 ensure!(
                     (2..=MAX_UI_ITEMS).contains(&control.choices.len())
                         && control.choices.iter().all(|label| !label.trim().is_empty())
@@ -651,7 +662,7 @@ impl Plugin {
         ensure!(
             value.is_finite()
                 && (control.min..=control.max).contains(&value)
-                && (control.choices.is_empty() || value.fract() == 0.0),
+                && ((!control.checkbox && control.choices.is_empty()) || value.fract() == 0.0),
             "Plugin control is out of range"
         );
         match &mut self.runtime {
@@ -756,6 +767,134 @@ mod tests {
         depth: 24,
         floating: false,
     };
+
+    fn loudness_definition() -> PluginDefinition {
+        let module = wat::parse_str(include_str!("../../plugins/loudness.wat")).unwrap();
+        PluginDefinition::from_bytes(&module, "loudness").unwrap()
+    }
+
+    #[test]
+    fn loudness_applies_the_selected_shelves_in_db_at_pcm_rates() {
+        let definition = loudness_definition();
+        let mut plugin = definition.instantiate().unwrap();
+        let mut output = Vec::new();
+        let samples: Vec<_> = (0..BLOCK_FRAMES)
+            .flat_map(|frame| [0.25_f32, if frame % 2 == 0 { 0.25 } else { -0.25 }])
+            .map(|sample: f32| sample.to_bits() as i32)
+            .collect();
+        for rate in [8_000, 44_100, 48_000, 96_000, 192_000, 384_000] {
+            let format = Format {
+                rate,
+                depth: 32,
+                floating: true,
+                ..PCM
+            };
+            for strength in [4.0, 8.0] {
+                for mode in [0.0, 1.0] {
+                    plugin.set_param(0, strength).unwrap();
+                    plugin.set_param(1, mode).unwrap();
+                    plugin.reset().unwrap();
+                    for _ in 0..(rate as usize / 20).div_ceil(BLOCK_FRAMES) {
+                        output.clear();
+                        plugin.run(&samples, format, &mut output).unwrap();
+                    }
+                    let tail = &output[output.len() - 2..];
+                    let bass = f32::from_bits(tail[0] as u32);
+                    let treble = f32::from_bits(tail[1] as u32);
+                    let expected = 0.25 * 10_f32.powf((-strength + mode * strength / 4.0) / 20.0);
+                    assert!((bass - 0.25).abs() < 1e-5, "bass at {rate} Hz: {bass}");
+                    assert!(
+                        (treble + expected).abs() < 1e-5,
+                        "treble at {rate} Hz: {treble}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn loudness_ramps_live_changes_and_returns_to_exact_integer_pcm() {
+        let definition = loudness_definition();
+        let mut plugin = definition.instantiate().unwrap();
+        let format = Format {
+            rate: 48_000,
+            channels: 1,
+            mask: 1,
+            depth: 16,
+            ..PCM
+        };
+        let samples: Vec<_> = (0..240)
+            .map(|i| if i % 2 == 0 { 1 << 29 } else { -(1 << 29) })
+            .collect();
+        let mut output = Vec::new();
+        plugin.run(&samples, format, &mut output).unwrap();
+        assert_eq!(output, samples);
+        let mut previous = 0.25_f64;
+        // Four blocks last 20 ms at 48 kHz. Check continuity across the block boundaries.
+        for (index, value, target_db) in [
+            (2, 8.0, 8.0),  // Makeup gain with flat shelves
+            (0, 8.0, 0.0),  // Makeup gain offsets the 8 dB reduction
+            (2, 0.0, -8.0), // Bass only
+            (1, 1.0, -6.0), // Bass + treble
+            (2, 4.0, -2.0), // Makeup gain with both shelves active
+            (3, 1.0, 0.0),  // Bypass ramps to the original signal
+            (3, 0.0, -2.0), // Clear bypass to restore processing
+            (0, 0.0, 4.0),
+            (2, 0.0, 0.0),
+        ] {
+            plugin.set_param(index, value).unwrap();
+            for _ in 0..4 {
+                output.clear();
+                plugin.run(&samples, format, &mut output).unwrap();
+                for (input, word) in samples.iter().zip(&output) {
+                    assert_eq!(word & 0xffff, 0);
+                    let amplitude = f64::from(*word) * f64::from(input.signum()) / 2147483648.0;
+                    assert!((amplitude - previous).abs() < 0.002, "jump to {amplitude}");
+                    previous = amplitude;
+                }
+            }
+            assert!((previous - 0.25 * 10_f64.powf(target_db / 20.0)).abs() < 0.0001);
+        }
+        output.clear();
+        plugin.run(&samples, format, &mut output).unwrap();
+        assert_eq!(output, samples);
+
+        plugin.set_param(2, 8.0).unwrap();
+        plugin.reset().unwrap();
+        let full_scale = [0x7fff_0000, i32::MIN];
+        output.clear();
+        plugin.run(&full_scale, format, &mut output).unwrap();
+        assert_eq!(output, full_scale);
+    }
+
+    #[test]
+    fn loudness_bypass_passes_pcm_through_and_retains_settings_after_reset() {
+        let mut plugin = loudness_definition().instantiate().unwrap();
+        let bypass = &plugin.view.controls[3];
+        assert!(bypass.checkbox);
+        assert_eq!(bypass.value, 0.0);
+        assert!(plugin.set_param(3, 0.5).is_err());
+        plugin.set_param(0, 8.0).unwrap();
+        plugin.set_param(1, 1.0).unwrap();
+        plugin.set_param(2, 3.0).unwrap();
+
+        let samples = [0x3fff_ff00, -0x1200_0100, i32::MIN, 0x7fff_ff00];
+        let mut processed = Vec::new();
+        plugin.run(&samples, PCM, &mut processed).unwrap();
+        assert_ne!(processed, samples);
+
+        let mut output = Vec::new();
+        plugin.set_param(3, 1.0).unwrap();
+        plugin.reset().unwrap();
+        plugin.run(&samples, PCM, &mut output).unwrap();
+        assert_eq!(output, samples);
+
+        plugin.set_param(3, 0.0).unwrap();
+        plugin.reset().unwrap();
+        output.clear();
+        plugin.run(&samples, PCM, &mut output).unwrap();
+        assert_eq!(output, processed);
+    }
 
     fn true_peak_definition() -> PluginDefinition {
         let module = wat::parse_str(include_str!("../../plugins/true-peak.wat")).unwrap();

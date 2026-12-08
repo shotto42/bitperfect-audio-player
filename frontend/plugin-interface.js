@@ -57,6 +57,16 @@ export function mountPluginInterface(panel, error, plugin, onChange, readPeakLev
   });
   const controls = plugin.controls.map((control, index) => {
     const wrapper = node("label", "plugin-control");
+    if (control.checkbox) {
+      const input = node("input");
+      input.type = "checkbox";
+      if (onChange) {
+        input.addEventListener("change", () => onChange(index, Number(input.checked)));
+      }
+      wrapper.append(input, node("span", null, control.label));
+      panel.append(wrapper);
+      return { input };
+    }
     if (control.choices?.length) {
       const input = node("select");
       for (const [value, label] of control.choices.entries()) {
@@ -103,7 +113,8 @@ export function mountPluginInterface(panel, error, plugin, onChange, readPeakLev
       const { input, value } = controls[index];
       input.disabled = !onChange || Boolean(current.error);
       if (document.activeElement === input) return;
-      input.value = control.value;
+      if (control.checkbox) input.checked = control.value === 1;
+      else input.value = control.value;
       if (value) text(value, meterValue(control.value, control.unit));
     });
   }

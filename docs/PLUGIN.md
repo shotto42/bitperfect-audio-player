@@ -4,10 +4,10 @@ Bitstream hosts WebAssembly core modules through Wasmi. An **Analyzer** measures
 
 ## Start with an example
 
-Use [sample-peak.wat](../plugins/sample-peak.wat) for a sample meter, [true-peak.wat](../plugins/true-peak.wat) for an inter-sample peak meter, [vectorscope.wat](../plugins/vectorscope.wat) for a stereo analyzer with a live trace, [fft.wat](../plugins/fft.wat) for a frequency analyzer, or [gain.wat](../plugins/gain.wat) for a DSP plugin with an adjustable control. Keep the module source in the checkout and compile WAT with the repository's [compile_plugin example](../src-tauri/examples/compile_plugin.rs).
+Use [sample-peak.wat](../plugins/sample-peak.wat) for a sample meter, [true-peak.wat](../plugins/true-peak.wat) for an inter-sample peak meter, [vectorscope.wat](../plugins/vectorscope.wat) for a stereo analyzer with a live trace, [fft.wat](../plugins/fft.wat) for a frequency analyzer, [gain.wat](../plugins/gain.wat) for an adjustable gain effect, or [loudness.wat](../plugins/loudness.wat) for an effect with sliders, a mode selector, and a bypass checkbox. Keep the module source in the checkout and compile WAT with the repository's [compile_plugin example](../src-tauri/examples/compile_plugin.rs).
 
 ```sh
-cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin -- plugins/sample-peak.wat plugins/true-peak.wat plugins/gain.wat plugins/vectorscope.wat plugins/fft.wat
+cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin -- plugins/sample-peak.wat plugins/true-peak.wat plugins/gain.wat plugins/loudness.wat plugins/vectorscope.wat plugins/fft.wat
 ```
 
 The compiler writes a `.wasm` file beside each `.wat` input. Use the same command with the path to your own WAT file. Other toolchains can emit the same freestanding WebAssembly module if they produce the required exports and memory layout.
@@ -67,6 +67,8 @@ Put UTF-8 JSON in a custom section named `bitstream.ui`. The WAT examples use `(
 Arrays may be omitted and can contain up to eight entries each. `unit` is optional. Use finite increasing bounds, positive control steps, and a default `value` inside the control's range. Meter and control indices are zero-based and follow their respective arrays. Bitstream renders the meters and sliders in its own resizable window for each active instance.
 
 To render a selector, add a `choices` array of two to eight labels to a control. Use `min: 0`, `max` equal to the last choice index, `step: 1`, and an integer default. The value passed to `set_param` is the index of the selected choice.
+
+To render a checkbox, set `checkbox: true`, `min: 0`, `max: 1`, and `step: 1`. Use a default `value` of 0 for unchecked or 1 for checked. The host passes those same values to `set_param`.
 
 ### Expose a vectorscope trace
 

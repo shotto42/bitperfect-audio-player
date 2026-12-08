@@ -194,7 +194,8 @@ body.plugin-window { display: block; min-height: 100vh; height: auto; overflow: 
 .plugin-meter { margin-top: 13px; font-size: 13px; }
 .plugin-meter label { display: flex; justify-content: space-between; gap: 8px; }
 .plugin-meter meter { width: 100%; height: 12px; accent-color: var(--green); }
-.plugin-control input { flex: 1; }
+.plugin-control input[type="range"] { flex: 1; }
+.plugin-control input[type="checkbox"] { accent-color: var(--accent); margin: 0; }
 .plugin-value { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .plugin-error { color: var(--danger); margin-top: 7px; overflow-wrap: anywhere; }
 

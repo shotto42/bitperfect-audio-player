@@ -87,11 +87,19 @@ Drag an available plugin to any position in the active chain, or use its **+** b
 
 PCM flows through up to eight active instances from top to bottom, including DSD converted to PCM. Analyzers measure the signal at their position and pass it through unchanged. DSP plugins pass their processed output to the next entry. You can add the same plugin multiple times and place separate analyzers before and after a DSP effect. Multiple active copies show matching instance numbers in the chain and in their windows. Each copy keeps its number when you reorder the chain. Double-click an available entry to preview its controls or an active entry to open its live meters and settings in a resizable window. Double-click the active entry again to focus its window. Choose **Back to player** to return to the queue while the plugin windows remain open.
 
-Compile the supplied sample-peak meter, True Peak Meter, gain effect, vectorscope, and FFT sources into loadable `.wasm` modules in the checkout's `plugins/` folder. For an installed copy, place the compiled modules in the folder shown under **Available plugins**.
+Compile the supplied sample-peak meter, True Peak Meter, gain effect, Variable Loudness, vectorscope, and FFT sources into loadable `.wasm` modules in the checkout's `plugins/` folder. For an installed copy, place the compiled modules in the folder shown under **Available plugins**.
 
 ```sh
-cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin -- plugins/sample-peak.wat plugins/true-peak.wat plugins/gain.wat plugins/vectorscope.wat plugins/fft.wat
+cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin -- plugins/sample-peak.wat plugins/true-peak.wat plugins/gain.wat plugins/loudness.wat plugins/vectorscope.wat plugins/fft.wat
 ```
+
+### Variable Loudness
+
+Open **Variable Loudness** from the active chain, set your listening volume, then raise **Strength** to give the bass more weight. The slider sets the bass lift relative to the midrange from 0 to 8 dB in 0.5 dB steps. **Bass only** is the default. **Bass + treble** also adds a gentle treble lift equal to one quarter of Strength. At 8 dB, that gives up to 2 dB of treble lift relative to the midrange.
+
+The effect lowers the midrange to make room for the bass lift. Use **Makeup gain** to bring the overall level back up. It adds 0 to 8 dB in 0.5 dB steps after the filters. Leave some headroom on tracks with high peaks to avoid clipping. Both sliders start at 0 dB for exact PCM pass-through. The effect applies to PCM, including converted DSD.
+
+Check **Bypass** to compare with the original signal. Clear the checkbox to hear the current filter and makeup gain settings. All control changes ramp over about 20 ms of PCM. Output buffering adds to the time before you hear the change. Bitstream counts the entry as an active DSP stage during pass-through.
 
 ### True Peak Meter
 
