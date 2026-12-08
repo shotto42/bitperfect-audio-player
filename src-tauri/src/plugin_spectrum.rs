@@ -20,9 +20,8 @@ use crate::media::Format;
 
 pub(super) const SPECTRUM_BINS: usize = 1024;
 pub(super) const MAX_AVERAGING: usize = 50;
-const MAX_SPECTRUM_BINS: usize = 4096;
+const MAX_SPECTRUM_BINS: usize = 8192;
 const UPDATE_INTERVAL: Duration = Duration::from_millis(50);
-const HIGH_RESOLUTION_INTERVAL: Duration = Duration::from_millis(100);
 const PCM_BUFFERS: usize = 16;
 const STOPPED: u64 = u64::MAX;
 
@@ -192,10 +191,10 @@ impl Spectrum {
         store: &mut Store<StoreLimits>,
         memory: Memory,
     ) -> Result<Option<SpectrumSamples>> {
-        let fuel = if self.max_bins.is_some() {
-            5_000_000
-        } else {
-            1_000_000
+        let fuel = match self.max_bins {
+            Some(capacity) if capacity > 4096 => 12_000_000,
+            Some(_) => 5_000_000,
+            None => 1_000_000,
         };
         store.set_fuel(fuel)?;
         let bin_count = match self.read.call(&mut *store, ())? {
@@ -377,8 +376,14 @@ fn analyze(
             return Ok(());
         }
         let work = if dirty {
-            let delay = next_update.saturating_duration_since(Instant::now());
+            let now = Instant::now();
+            let delay = next_update.saturating_duration_since(now);
             if delay.is_zero() {
+                // Keep the cadence through short delays and skip missed intervals.
+                next_update += UPDATE_INTERVAL;
+                if next_update <= now {
+                    next_update = now + UPDATE_INTERVAL;
+                }
                 if let Some(position) = previous
                     .filter(|last| last.generation == shared.generation.load(Ordering::Relaxed))
                 {
@@ -393,11 +398,6 @@ fn analyze(
                     publish(&view, position, shared);
                 }
                 dirty = false;
-                let interval = match &view.spectrum_data {
-                    Some(frame) if frame.bin_count > SPECTRUM_BINS => HIGH_RESOLUTION_INTERVAL,
-                    _ => UPDATE_INTERVAL,
-                };
-                next_update = Instant::now() + interval;
                 continue;
             }
             match pending.recv_timeout(delay) {

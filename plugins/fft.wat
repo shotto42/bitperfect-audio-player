@@ -1,19 +1,19 @@
 (module
-  (@custom "bitstream.ui" "{\"name\":\"FFT\",\"spectrum\":true,\"controls\":[{\"label\":\"FFT mode\",\"choices\":[\"Live\",\"Measurement\"],\"min\":0,\"max\":1,\"step\":1,\"value\":0}]}")
+  (@custom "bitstream.ui" "{\"name\":\"FFT\",\"spectrum\":true,\"controls\":[{\"label\":\"FFT resolution\",\"choices\":[\"4096\",\"8192\"],\"min\":0,\"max\":1,\"step\":1,\"value\":0}]}")
 
-  ;; Reserve 64 KiB for PCM, then room for 4096 f32 bins per spectrum.
-  ;; The ring and FFT workspace each hold 8192 pairs of f64 values.
-  (memory (export "memory") 8)
+  ;; Reserve 64 KiB for PCM, then room for 8192 f32 bins per spectrum.
+  ;; The ring and FFT workspace each hold 16384 pairs of f64 values.
+  (memory (export "memory") 15)
   (global $bins i32 (i32.const 65536))
-  (global $channels i32 (i32.const 81920))
-  (global $ring i32 (i32.const 114688))
-  (global $work i32 (i32.const 245760))
-  (global $roots i32 (i32.const 376832))
-  (global $weights i32 (i32.const 442368))
+  (global $channels i32 (i32.const 98304))
+  (global $ring i32 (i32.const 163840))
+  (global $work i32 (i32.const 425984))
+  (global $roots i32 (i32.const 688128))
+  (global $weights i32 (i32.const 819200))
   (global $next (mut i32) (i32.const 0))
   (global $count (mut i32) (i32.const 0))
   (global $initialized (mut i32) (i32.const 0))
-  (global $size (mut i32) (i32.const 2048))
+  (global $size (mut i32) (i32.const 8192))
   (global $window_size (mut i32) (i32.const 0))
   (global $window_sum (mut f64) (f64.const 0))
 
@@ -22,12 +22,12 @@
   (func (export "buffer_ptr") (result i32) (i32.const 0))
   (func (export "spectrum_ptr") (result i32) (global.get $bins))
   (func (export "spectrum_channels_ptr") (result i32) (global.get $channels))
-  (func (export "spectrum_max_bins") (result i32) (i32.const 4096))
+  (func (export "spectrum_max_bins") (result i32) (i32.const 8192))
 
   (func (export "set_param") (param $index i32) (param $value f32)
     (if (i32.eqz (local.get $index))
       (then (global.set $size
-        (select (i32.const 8192) (i32.const 2048) (f32.eq (local.get $value) (f32.const 1)))))))
+        (select (i32.const 16384) (i32.const 8192) (f32.eq (local.get $value) (f32.const 1)))))))
 
   (func (export "reset")
     (global.set $next (i32.const 0))
@@ -56,15 +56,15 @@
     (local.set $stride (i32.shl (local.get $channels) (i32.const 2)))
     (local.set $right_offset (select (i32.const 4) (i32.const 0) (i32.gt_u (local.get $channels) (i32.const 1))))
     (global.set $count (i32.add (global.get $count) (local.get $frames)))
-    (if (i32.gt_u (global.get $count) (i32.const 8192))
-      (then (global.set $count (i32.const 8192))))
+    (if (i32.gt_u (global.get $count) (i32.const 16384))
+      (then (global.set $count (i32.const 16384))))
     (local.set $next_index (global.get $next))
     (loop $read
       (local.set $target (call $pair (global.get $ring) (local.get $next_index)))
       (f64.store (local.get $target) (call $sample (local.get $ptr) (local.get $kind)))
       (f64.store offset=8 (local.get $target)
         (call $sample (i32.add (local.get $ptr) (local.get $right_offset)) (local.get $kind)))
-      (local.set $next_index (i32.and (i32.add (local.get $next_index) (i32.const 1)) (i32.const 8191)))
+      (local.set $next_index (i32.and (i32.add (local.get $next_index) (i32.const 1)) (i32.const 16383)))
       (local.set $ptr (i32.add (local.get $ptr) (local.get $stride)))
       (local.set $frames (i32.sub (local.get $frames) (i32.const 1)))
       (br_if $read (local.get $frames)))
@@ -75,9 +75,9 @@
     (local $index i32) (local $ptr i32)
     (local $real f64) (local $imag f64) (local $next_real f64)
     (local $step_real f64) (local $step_imag f64)
-    ;; Rotate by -2π/8192 for each forward FFT twiddle.
-    (local.set $step_real (f64.const 0.9999997058628822))
-    (local.set $step_imag (f64.const -0.0007669903187427045))
+    ;; Rotate by -2π/16384 for each forward FFT twiddle.
+    (local.set $step_real (f64.const 0.9999999264657179))
+    (local.set $step_imag (f64.const -0.00038349518757139556))
     (local.set $real (f64.const 1))
     (loop $root
       (local.set $ptr (call $pair (global.get $roots) (local.get $index)))
@@ -91,39 +91,35 @@
                  (f64.mul (local.get $imag) (local.get $step_real))))
       (local.set $real (local.get $next_real))
       (local.set $index (i32.add (local.get $index) (i32.const 1)))
-      (br_if $root (i32.lt_u (local.get $index) (i32.const 4096))))
+      (br_if $root (i32.lt_u (local.get $index) (i32.const 8192))))
     (global.set $initialized (i32.const 1)))
 
   (func $cosine (param $index i32) (result f64)
     (local $cos f64)
     (local.set $cos (f64.load (call $pair (global.get $roots)
-      (i32.and (local.get $index) (i32.const 4095)))))
+      (i32.and (local.get $index) (i32.const 8191)))))
     (select (f64.neg (local.get $cos)) (local.get $cos)
-      (i32.and (local.get $index) (i32.const 4096))))
+      (i32.and (local.get $index) (i32.const 8192))))
 
   (func $weight_ptr (param $index i32) (result i32)
     (i32.add (global.get $weights) (i32.shl (local.get $index) (i32.const 3))))
 
   (func $initialize_window (param $size i32)
-    (local $index i32) (local $weight f64) (local $sum f64)
+    (local $index i32) (local $angle i32) (local $stride i32)
+    (local $weight f64) (local $sum f64)
+    (local.set $stride (i32.div_u (i32.const 16384) (local.get $size)))
     (loop $coefficient
+      (local.set $angle (i32.mul (local.get $index) (local.get $stride)))
+      ;; Periodic four-term Blackman–Harris window.
       (local.set $weight
-        (if (result f64) (i32.eq (local.get $size) (i32.const 8192))
-          (then
-            ;; Periodic four-term Blackman–Harris window.
-            (f64.sub
-              (f64.add
-                (f64.sub (f64.const 0.35875)
-                  (f64.mul (f64.const 0.48829) (call $cosine (local.get $index))))
-                (f64.mul (f64.const 0.14128)
-                  (call $cosine (i32.mul (local.get $index) (i32.const 2)))))
-              (f64.mul (f64.const 0.01168)
-                (call $cosine (i32.mul (local.get $index) (i32.const 3))))))
-          (else
-            ;; Periodic Hann window, using every fourth cosine.
-            (f64.mul (f64.const 0.5)
-              (f64.sub (f64.const 1)
-                (call $cosine (i32.shl (local.get $index) (i32.const 2))))))))
+        (f64.sub
+          (f64.add
+            (f64.sub (f64.const 0.35875)
+              (f64.mul (f64.const 0.48829) (call $cosine (local.get $angle))))
+            (f64.mul (f64.const 0.14128)
+              (call $cosine (i32.mul (local.get $angle) (i32.const 2)))))
+          (f64.mul (f64.const 0.01168)
+            (call $cosine (i32.mul (local.get $angle) (i32.const 3))))))
       (f64.store (call $weight_ptr (local.get $index)) (local.get $weight))
       (local.set $sum (f64.add (local.get $sum) (local.get $weight)))
       (local.set $index (i32.add (local.get $index) (i32.const 1)))
@@ -132,7 +128,7 @@
     (global.set $window_size (local.get $size)))
 
   (func $reverse_index (param $n i32) (param $shift i32) (result i32)
-    ;; Reverse sixteen bits and extract the 11 or 13 FFT index bits.
+    ;; Reverse sixteen bits and extract the 13 or 14 FFT index bits.
     (local.set $n (i32.or
       (i32.shl (i32.and (local.get $n) (i32.const 0x5555)) (i32.const 1))
       (i32.and (i32.shr_u (local.get $n) (i32.const 1)) (i32.const 0x5555))))
@@ -152,8 +148,8 @@
     (local $shift i32) (local $reference_left f64) (local $reference_right f64)
     (local $mean_left f64) (local $mean_right f64) (local $weight f64)
     (local.set $start (i32.sub (global.get $next) (local.get $size)))
-    (local.set $shift (select (i32.const 3) (i32.const 5) (i32.eq (local.get $size) (i32.const 8192))))
-    (local.set $input (call $pair (global.get $ring) (i32.and (local.get $start) (i32.const 8191))))
+    (local.set $shift (select (i32.const 2) (i32.const 3) (i32.eq (local.get $size) (i32.const 16384))))
+    (local.set $input (call $pair (global.get $ring) (i32.and (local.get $start) (i32.const 16383))))
     (local.set $reference_left (f64.load (local.get $input)))
     (local.set $reference_right (f64.load offset=8 (local.get $input)))
 
@@ -162,7 +158,7 @@
     ;; Center the calculation at the first sample for exact silence on constant input.
     (loop $sum
       (local.set $input (call $pair (global.get $ring)
-        (i32.and (i32.add (local.get $start) (local.get $index)) (i32.const 8191))))
+        (i32.and (i32.add (local.get $start) (local.get $index)) (i32.const 16383))))
       (local.set $weight (f64.load (call $weight_ptr (local.get $index))))
       (local.set $mean_left (f64.add (local.get $mean_left) (f64.mul (local.get $weight)
         (f64.sub (f64.load (local.get $input)) (local.get $reference_left)))))
@@ -176,7 +172,7 @@
     (local.set $index (i32.const 0))
     (loop $window_samples
       (local.set $input (call $pair (global.get $ring)
-        (i32.and (i32.add (local.get $start) (local.get $index)) (i32.const 8191))))
+        (i32.and (i32.add (local.get $start) (local.get $index)) (i32.const 16383))))
       (local.set $target (call $pair (global.get $work)
         (call $reverse_index (local.get $index) (local.get $shift))))
       (local.set $weight (f64.load (call $weight_ptr (local.get $index))))
@@ -195,7 +191,7 @@
     (local $ar f64) (local $ai f64) (local $br f64) (local $bi f64)
     (local $wr f64) (local $wi f64) (local $tr f64) (local $ti f64)
     (local.set $half (i32.const 1))
-    (local.set $step (i32.const 4096))
+    (local.set $step (i32.const 8192))
     (loop $stage
       (local.set $span (i32.shl (local.get $half) (i32.const 1)))
       (local.set $group (i32.const 0))
@@ -282,4 +278,4 @@
 
     ;; Nyquist is its own conjugate and has no one-sided doubling.
     (call $write_bin (local.get $nyquist) (local.get $size) (f64.mul (local.get $scale) (f64.const 0.5)))
-    (select (i32.const 1) (local.get $nyquist) (i32.eq (local.get $nyquist) (i32.const 1024)))))
+    (local.get $nyquist)))

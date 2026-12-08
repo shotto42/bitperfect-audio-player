@@ -114,18 +114,18 @@ Open an active **Vectorscope** to view the stereo trace, correlation, and balanc
 
 ### FFT
 
-Open an active **FFT** to view the spectrum from the first nonzero bin through Nyquist, half the current PCM sample rate. The window opens at 960 × 440 logical pixels with all controls in one row. New instances start in **Live** mode with logarithmic amplitude, a linear frequency axis, **Both** channels, and averaging **Off**. The chart shows the spacing in Hz per bin for the displayed frame, including while frozen.
+Open an active **FFT** to view the spectrum from the first nonzero bin through Nyquist, half the current PCM sample rate. The window opens at 960 × 440 logical pixels with all controls in one row. New instances start at **4096** resolution with logarithmic amplitude, a linear frequency axis, **Both** channels, and averaging **Off**. The chart shows the spacing in Hz per bin for the displayed frame, including while frozen.
 
-| Mode | FFT size and window | Plotted bins | Bin spacing at 44.1 kHz | Updates per second |
-|---|---|---:|---:|---:|
-| Live | 2,048 samples, Hann | 1,024 | 21.53 Hz | Up to 20 |
-| Measurement | 8,192 samples, four-term Blackman–Harris | 4,096 | 5.38 Hz | Up to 10 |
+| FFT resolution | Samples per window | Bin spacing at 44.1 kHz | Updates per second |
+|---|---:|---:|---:|
+| 4096 | 8,192 | 5.38 Hz | Up to 20 |
+| 8192 | 16,384 | 2.69 Hz | Up to 20 |
 
-Measurement uses a longer window to resolve more detail and reduce leakage from strong tones. The amplitude **Log** setting displays dBFS, with a floor of −140 dBFS for 16-bit PCM, −160 dBFS for 24-bit PCM, and −100 dBFS for other PCM formats. The amplitude **Linear** setting displays a percentage of full scale.
+Both resolutions use a periodic four-term Blackman–Harris window to reduce leakage from strong tones. Each update computes a fresh FFT over the latest samples, so successive windows can overlap. The amplitude **Log** setting displays dBFS, with a floor of −140 dBFS for 16-bit PCM, −160 dBFS for 24-bit PCM, and −100 dBFS for other PCM formats. The amplitude **Linear** setting displays a percentage of full scale.
 
 Drag the spectrum left for a more linear frequency scale or right for more logarithmic spacing. Use **Log frequency** to switch directly between linear and maximum logarithmic spacing. At maximum, the scale gives frequencies below 5 kHz more room and keeps the spacing near 0 Hz nearly linear. You can adjust the scale while the spectrum is frozen.
 
-Use the **Averaging** slider to select 0 (**Off**) through 50 spectra. Each update averages each bin's linear amplitude over that many recent spectra. While the average fills, it uses the spectra collected so far. A new stream or FFT mode starts a fresh average. While the display is frozen, averaging continues and the latest result appears when you resume.
+Use the **Averaging** slider to select 0 (**Off**) through 50 spectra. Each update averages each bin's linear amplitude over that many recent spectra. While the average fills, it uses the spectra collected so far. A new stream or FFT resolution starts a fresh average. While the display is frozen, averaging continues and the latest result appears when you resume.
 
 **Both** combines the first two channels by power so that opposite-polarity signals remain visible. Choose **Left** or **Right** to inspect one channel. On mono input, all three choices show the same spectrum. **Freeze** holds the displayed frame while playback continues. You can inspect another channel of that frame or press **Freeze** again to resume updates.
 

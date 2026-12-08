@@ -46,7 +46,7 @@ async function poll() {
     }
     update(plugin, current);
     if (plugin.scope && playing && !plugin.error) delay = 30;
-    if (plugin.spectrum && playing && !plugin.error) delay = 50;
+    if (plugin.spectrum && playing && !plugin.error) delay = 25;
     text($("plugin-details"), `${pluginCategory(plugin)} · Stage ${stage}`);
     const status = $("plugin-window-status");
     status.hidden = Boolean(plugin.error);

@@ -771,7 +771,6 @@ pub fn process_chain(
 mod tests {
     use super::*;
     use base64::{Engine as _, engine::general_purpose::STANDARD};
-    use spectrum::SPECTRUM_BINS;
     use std::{
         thread,
         time::{Duration, Instant},
@@ -1257,6 +1256,16 @@ mod tests {
         .unwrap()
     }
 
+    const DEFAULT_FFT_BINS: usize = 4096;
+    const HIGH_FFT_BINS: usize = 8192;
+
+    fn feed_fft(plugin: &mut Plugin, samples: &[i32], format: Format, output: &mut Vec<i32>) {
+        for block in samples.chunks(BLOCK_FRAMES * format.channels as usize) {
+            plugin.run(block, format, output).unwrap();
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     fn fft_bins(
         plugin: &mut Plugin,
         sample_rate: u32,
@@ -1302,12 +1311,15 @@ mod tests {
 
     #[test]
     fn fft_uses_latest_pcm_at_the_stream_rate_and_preserves_samples() {
-        const SIZE: usize = SPECTRUM_BINS * 2;
-        const TONE_BIN: usize = 32;
-        const LEFT_BIN: usize = 64;
-        const RIGHT_BIN: usize = 96;
+        const SIZE: usize = DEFAULT_FFT_BINS * 2;
+        const TONE_BIN: usize = 128;
+        const LEFT_BIN: usize = 256;
+        const RIGHT_BIN: usize = 384;
         let definition = fft_definition();
         assert!(definition.view.spectrum_channels);
+        assert_eq!(definition.view.controls[0].label, "FFT resolution");
+        assert_eq!(definition.view.controls[0].choices, ["4096", "8192"]);
+        assert_eq!(definition.view.controls[0].value, 0.0);
         let mut plugin = definition.instantiate().unwrap();
         let mut output = Vec::new();
         let mut stage = Vec::new();
@@ -1336,17 +1348,18 @@ mod tests {
             assert!(output.is_empty());
             assert!(stage.is_empty());
             assert!(plugin.snapshot().error.is_none());
+            thread::sleep(Duration::from_millis(1));
         }
-        let [spectrum, left, right] = fft_bins(&mut plugin, 48_000, Some(24), SPECTRUM_BINS);
+        let [spectrum, left, right] = fft_bins(&mut plugin, 48_000, Some(24), DEFAULT_FFT_BINS);
         let peak = spectrum
             .iter()
             .enumerate()
             .max_by(|a, b| a.1.total_cmp(b.1));
         assert_eq!(peak.unwrap().0 + 1, TONE_BIN);
         assert!((spectrum[TONE_BIN - 1] - 0.5).abs() < 1e-6);
-        assert!((spectrum[TONE_BIN] - 0.25).abs() < 1e-6);
+        assert!((spectrum[TONE_BIN] - 0.5 * 0.48829 / (2.0 * 0.35875)).abs() < 1e-6);
         assert!(spectrum[0] < 1e-6);
-        assert!(spectrum[SPECTRUM_BINS - 1] < 1e-6);
+        assert!(spectrum[DEFAULT_FFT_BINS - 1] < 1e-6);
         assert!((left[LEFT_BIN - 1] - 0.125).abs() < 1e-6);
         assert!(right[LEFT_BIN - 1] < 1e-6);
         assert!((right[RIGHT_BIN - 1] - 0.25).abs() < 1e-6);
@@ -1357,12 +1370,10 @@ mod tests {
             depth: 16,
             ..integer
         };
-        let constant = [0x4000_0000; BLOCK_FRAMES * 2];
-        for _ in 0..SIZE / BLOCK_FRAMES {
-            plugin.run(&constant, sixteen_bit, &mut output).unwrap();
-        }
+        let constant = vec![0x4000_0000; SIZE * 2];
+        feed_fft(&mut plugin, &constant, sixteen_bit, &mut output);
         assert!(
-            fft_bins(&mut plugin, 48_000, Some(16), SPECTRUM_BINS)
+            fft_bins(&mut plugin, 48_000, Some(16), DEFAULT_FFT_BINS)
                 .iter()
                 .flatten()
                 .all(|bin| *bin == 0.0)
@@ -1385,26 +1396,22 @@ mod tests {
                 .to_bits() as i32
             })
             .collect();
-        for (index, block) in floating.chunks(BLOCK_FRAMES).enumerate() {
-            plugin.run(block, mono, &mut output).unwrap();
-            if index < 3 {
-                assert!(plugin.snapshot().spectrum_data.is_none());
-            }
-        }
-        for spectrum in fft_bins(&mut plugin, 96_000, None, SPECTRUM_BINS) {
-            assert!((spectrum[SPECTRUM_BINS - 1] - 0.75).abs() < 1e-6);
+        let (partial, tail) = floating.split_at(SIZE - 1);
+        feed_fft(&mut plugin, partial, mono, &mut output);
+        assert!(plugin.snapshot().spectrum_data.is_none());
+        feed_fft(&mut plugin, tail, mono, &mut output);
+        for spectrum in fft_bins(&mut plugin, 96_000, None, DEFAULT_FFT_BINS) {
+            assert!((spectrum[DEFAULT_FFT_BINS - 1] - 0.75).abs() < 1e-6);
             assert!(spectrum[0] < 1e-6);
         }
         assert!(output.is_empty());
 
         plugin.reset().unwrap();
         assert!(plugin.snapshot().spectrum_data.is_none());
-        let constant = [0.25_f32.to_bits() as i32; BLOCK_FRAMES];
-        for _ in 0..SIZE / BLOCK_FRAMES {
-            plugin.run(&constant, mono, &mut output).unwrap();
-        }
+        let constant = vec![0.25_f32.to_bits() as i32; SIZE];
+        feed_fft(&mut plugin, &constant, mono, &mut output);
         assert!(
-            fft_bins(&mut plugin, 96_000, None, SPECTRUM_BINS)
+            fft_bins(&mut plugin, 96_000, None, DEFAULT_FFT_BINS)
                 .iter()
                 .flatten()
                 .all(|bin| *bin == 0.0)
@@ -1412,8 +1419,7 @@ mod tests {
     }
 
     #[test]
-    fn fft_removes_the_low_bin_artifact_and_resolves_off_bin_tones_in_measurement_mode() {
-        const BIN_COUNT: usize = 4096;
+    fn fft_switches_resolutions_and_limits_off_bin_leakage_in_both() {
         let mut plugin = fft_definition().instantiate().unwrap();
         let mono = Format {
             rate: 44_100,
@@ -1422,43 +1428,52 @@ mod tests {
             depth: 16,
             ..PCM
         };
-        let samples: Vec<_> = (0..2 * BIN_COUNT)
+        let samples: Vec<_> = (0..2 * HIGH_FFT_BINS + 101)
             .map(|index| {
                 let phase = std::f64::consts::TAU * 1000.0 * index as f64 / f64::from(mono.rate);
                 ((0.8 * phase.sin() + 0.125) * 32768.0).round() as i32 * (1 << 16)
             })
             .collect();
-        let (first, rest) = samples.split_at(2 * SPECTRUM_BINS);
+        let (first, rest) = samples.split_at(2 * DEFAULT_FFT_BINS);
         let mut output = Vec::new();
-        for block in first.chunks(BLOCK_FRAMES) {
-            plugin.run(block, mono, &mut output).unwrap();
-        }
-        let [live, _, _] = fft_bins(&mut plugin, mono.rate, Some(16), SPECTRUM_BINS);
-        assert!(live[0] < 2e-5, "unexpected low bin: {}", live[0]);
-        assert!(live[55] > 2e-4, "expected Hann leakage near 1.2 kHz");
+        feed_fft(&mut plugin, first, mono, &mut output);
+        let [default, _, _] = fft_bins(&mut plugin, mono.rate, Some(16), DEFAULT_FFT_BINS);
+        assert!(default[0] < 2e-5, "unexpected low bin: {}", default[0]);
+        assert!(default[222] < 2e-5, "unexpected leakage near 1.2 kHz");
+        assert!((default[185] - 0.8).abs() < 0.03);
 
         assert!(plugin.set_param(0, 0.5).is_err());
         plugin.set_param(0, 1.0).unwrap();
-        for block in rest.chunks(BLOCK_FRAMES) {
-            plugin.run(block, mono, &mut output).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while plugin.snapshot().spectrum_data.is_some() {
+            assert!(
+                Instant::now() < deadline,
+                "Previous resolution stayed visible"
+            );
+            thread::sleep(Duration::from_millis(1));
         }
-        let [measurement, left, right] = fft_bins(&mut plugin, mono.rate, Some(16), BIN_COUNT);
-        let (peak, amplitude) = measurement
+        let (partial, tail) = rest.split_at(2 * HIGH_FFT_BINS - first.len() - 1);
+        feed_fft(&mut plugin, partial, mono, &mut output);
+        assert!(plugin.snapshot().spectrum_data.is_none());
+        feed_fft(&mut plugin, tail, mono, &mut output);
+        let [high, left, right] = fft_bins(&mut plugin, mono.rate, Some(16), HIGH_FFT_BINS);
+        let (peak, amplitude) = high
             .iter()
             .enumerate()
             .max_by(|a, b| a.1.total_cmp(b.1))
             .unwrap();
-        assert_eq!(peak + 1, 186);
-        assert!((amplitude - 0.8).abs() < 0.03);
-        assert!(measurement[222] < live[55] * 0.1);
+        assert_eq!(peak + 1, 372);
+        assert!((amplitude - 0.8).abs() < 0.08);
+        assert!(high[0] < 2e-5, "unexpected low bin: {}", high[0]);
+        assert!(high[445] < 2e-5, "unexpected leakage near 1.2 kHz");
         assert!((left[peak] - amplitude).abs() < 1e-6);
         assert!((right[peak] - amplitude).abs() < 1e-6);
         assert!(output.is_empty());
 
         plugin.set_param(0, 0.0).unwrap();
-        let [resumed, _, _] = fft_bins(&mut plugin, mono.rate, Some(16), SPECTRUM_BINS);
+        let [resumed, _, _] = fft_bins(&mut plugin, mono.rate, Some(16), DEFAULT_FFT_BINS);
         assert!(resumed[0] < 2e-5);
-        assert!(resumed[45] > 0.65);
+        assert!((resumed[185] - 0.8).abs() < 0.03);
     }
 
     #[test]
