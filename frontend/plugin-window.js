@@ -6,6 +6,7 @@ const invoke = window.__TAURI__.core.invoke;
 let update;
 let scopeCursor;
 let displayName;
+let averagingChange = Promise.resolve();
 
 function showError(message) {
   $("plugin-window-error").hidden = !message;
@@ -14,6 +15,10 @@ function showError(message) {
 
 function changeControl(index, value) {
   invoke("set_plugin_window_param", { index, value }).catch(showError);
+}
+
+function changeAveraging(frames) {
+  averagingChange = averagingChange.then(() => invoke("set_plugin_window_averaging", { frames })).catch(showError);
 }
 
 async function poll() {
@@ -33,7 +38,7 @@ async function poll() {
       document.body.classList.toggle("spectrum-window", Boolean(plugin.spectrum));
       document.body.classList.toggle("true-peak-window", Boolean(plugin.truePeak));
       update = mountPluginInterface($("plugin-interface"), $("plugin-error"), plugin, changeControl,
-        () => invoke("plugin_window_peak_levels"));
+        () => invoke("plugin_window_peak_levels"), changeAveraging);
     }
     if (current.trace) {
       const { generation, end } = current.trace;

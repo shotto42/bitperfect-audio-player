@@ -24,7 +24,7 @@ pub use scope::{ScopeCursor, ScopeTrace};
 #[path = "plugin_spectrum.rs"]
 mod spectrum;
 pub use spectrum::SpectrumFrame;
-use spectrum::{Spectrum, SpectrumWorker};
+use spectrum::{MAX_AVERAGING, Spectrum, SpectrumWorker};
 
 pub const BLOCK_FRAMES: usize = 512;
 const MAX_CHANNELS: usize = 32;
@@ -93,6 +93,8 @@ pub struct PluginView {
     scope_data: Option<ScopeSnapshot>,
     pub spectrum: bool,
     spectrum_channels: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spectrum_averaging: Option<usize>,
     #[serde(skip)]
     spectrum_data: Option<Arc<SpectrumFrame>>,
     pub true_peak: bool,
@@ -322,6 +324,7 @@ impl PluginDefinition {
             scope_data: None,
             spectrum: panel.spectrum,
             spectrum_channels: false,
+            spectrum_averaging: panel.spectrum.then_some(0),
             spectrum_data: None,
             true_peak: panel.true_peak,
             peak_histogram_bins: None,
@@ -671,6 +674,20 @@ impl Plugin {
             Runtime::Bypassed => return Ok(()),
         }
         control.value = value;
+        Ok(())
+    }
+
+    pub fn set_spectrum_averaging(&mut self, frames: usize) -> Result<()> {
+        ensure!(
+            frames <= MAX_AVERAGING,
+            "Averaging must be between 0 and {MAX_AVERAGING} spectra"
+        );
+        if let Runtime::Spectrum(worker) = &self.runtime
+            && self.view.spectrum_averaging != Some(frames)
+        {
+            worker.set_averaging(frames)?;
+            self.view.spectrum_averaging = Some(frames);
+        }
         Ok(())
     }
 
@@ -1149,35 +1166,38 @@ mod tests {
 
     #[test]
     fn chain_processes_in_order_and_repeated_plugins_have_independent_state() {
-        let meter = PluginDefinition::from_bytes(
-            &wat::parse_str(include_str!("../../plugins/sample-peak.wat")).unwrap(),
-            "peak",
-        )
-        .unwrap();
-        let gain = PluginDefinition::from_bytes(
-            &wat::parse_str(include_str!("../../plugins/gain.wat")).unwrap(),
-            "gain",
-        )
-        .unwrap();
-        let original = [0x4000_0000, -0x2000_0000];
+        let meter = true_peak_definition();
+        let loudness = loudness_definition();
+        // At 192 kHz the meter reads sample amplitudes directly.
+        let format = Format {
+            rate: 192_000,
+            ..PCM
+        };
+        let original = [1 << 29, -(1 << 29)];
         let mut output = Vec::new();
         let mut stage = Vec::new();
         let mut chain = [
             meter.instantiate().unwrap(),
-            gain.instantiate().unwrap(),
+            loudness.instantiate().unwrap(),
             meter.instantiate().unwrap(),
-            gain.instantiate().unwrap(),
+            loudness.instantiate().unwrap(),
         ];
-        chain[3].set_param(0, 0.25).unwrap();
-        process_chain(&mut chain, &original, PCM, &mut output, &mut stage);
-        assert_eq!(chain[0].view.meters[0].value, Some(50.0));
-        assert_eq!(chain[2].view.meters[0].value, Some(25.0));
-        assert_eq!(output, [0x0800_0000, -0x0400_0000]);
+        chain[1].set_param(2, 3.0).unwrap();
+        chain[3].set_param(2, 6.0).unwrap();
+        process_chain(&mut chain, &original, format, &mut output, &mut stage);
+        let input_db = 20.0 * 0.25_f32.log10();
+        assert!((chain[0].view.meters[0].value.unwrap() - input_db).abs() < 0.001);
+        assert!((chain[2].view.meters[0].value.unwrap() - (input_db + 3.0)).abs() < 0.001);
+        assert_eq!(output.len(), original.len());
+        for (sample, input) in output.iter().zip(original) {
+            let factor = f64::from(*sample) / f64::from(input);
+            assert!((20.0 * factor.log10() - 9.0).abs() < 0.001);
+        }
 
         chain.swap(0, 1);
         chain[1].reset().unwrap();
-        process_chain(&mut chain, &original, PCM, &mut output, &mut stage);
-        assert_eq!(chain[1].view.meters[0].value, Some(25.0));
+        process_chain(&mut chain, &original, format, &mut output, &mut stage);
+        assert!((chain[1].view.meters[0].value.unwrap() - (input_db + 3.0)).abs() < 0.001);
     }
 
     #[test]

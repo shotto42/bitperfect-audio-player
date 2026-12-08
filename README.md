@@ -36,8 +36,8 @@ The main window starts at 1180 × 930 logical pixels. The **Now playing** panel 
 
 - Add files or drop files and folders. Bitstream scans folders and their subfolders for supported audio files, adds each batch alphabetically by filename, and plays the queue in its displayed order.
 - Drag a row by its handle to reorder it. With the handle focused, Up and Down also move the row. Click a title to play it. Space toggles playback, and Ctrl+O opens the file picker.
-- Choose a DAC or sound card under **Audio output → Output device**. Use **Refresh audio devices** after connecting a device. On 64-bit Windows, the list groups WASAPI endpoints and installed ASIO drivers. On Linux, it lists the system default and ALSA hardware outputs. Changing the output during playback reopens the track at its current position.
-- The signal indicator shows the active route and backend, including **Bit-perfect**, **DSP active**, **OS audio fallback**, or **ASIO PCM conversion** for PCM. The output panel gives the reason when the device requires conversion or an output fails.
+- Choose a DAC or sound card under **Audio output → Output device**. Windows lists WASAPI endpoints and installed ASIO drivers (64-bit). Linux lists ALSA hardware outputs. On both platforms, use **OS audio mixer** to play through the system mixer. Select **System default · OS mixer** to use the OS default, or select a specific mixer output. Use **Refresh audio devices** after connecting a device. Changing the output during playback reopens the track at its current position.
+- The signal indicator shows the active route and backend, including **Bit-perfect**, **DSP active**, **OS audio mixer**, **OS audio fallback**, or **ASIO PCM conversion** for PCM. The output panel gives the reason when an automatic fallback occurs or an output fails.
 - If an ASIO driver offers only 16-bit PCM, Bitstream plays converted DSD at 16 bits and reports the output depth. To retain all 24 bits of the conversion, choose a format with at least 24 bits in **ASIO settings**. On the Pioneer U‑05, the **32/32 Bits** setting is a compatible choice. [Pioneer ASIO setup](https://www.hysolid.com/howto.html)
 - The play queue shows each track's codec, sample rate, and source bit depth where available.
 
@@ -45,7 +45,7 @@ The main window starts at 1180 × 930 logical pixels. The **Now playing** panel 
 
 Bitstream plays DSF and DSDIFF (DFF), including DST-compressed DFF. Use **Audio output → DSD playback** to switch modes. Bitstream remembers the output device, DSD mode, and PCM conversion rate. Changing the mode or conversion rate during DSD playback reopens the track at its current position.
 
-- **Convert to PCM** (default) works with WASAPI, ASIO, and Linux outputs. It filters ultrasonic noise and converts DSD to 24-bit PCM before the plugin chain. The rate selector defaults to 96 kHz and offers 44.1, 48, 88.2, 96, 176.4, and 192 kHz.
+- **Convert to PCM** (default) works with all outputs and is used with the OS mixer. It filters ultrasonic noise and converts DSD to 24-bit PCM before the plugin chain. The rate selector defaults to 96 kHz and offers 44.1, 48, 88.2, 96, 176.4, and 192 kHz.
 - **DoP (DSD over PCM)** is available with WASAPI or ALSA. It packs the original DSD bits into a 24-bit carrier and bypasses the plugin chain. The carrier runs at one-sixteenth of the source DSD rate. In the 44.1 kHz family, DSD64 needs 176.4 kHz and DSD128 needs 352.8 kHz. [DoP open standard](https://dsd-guide.com/sites/default/files/white-papers/DoP_openStandard_1v1.pdf)
 - **Native DSD (ASIO)** is available when you select an installed ASIO driver in **Output device** on 64-bit Windows. It sends packed DSD directly to the driver and bypasses the plugin chain. For a Pioneer U‑05 on USB, select **Pioneer USB D/A Converter ASIO**. If the driver rejects native DSD or the source rate, Bitstream reports an output error. [Pioneer U-05 drivers](https://www.pioneer-audiovisual.de/eu/firmware_update/206/)
 
@@ -58,8 +58,9 @@ DoP uses WASAPI exclusive on Windows or raw ALSA on Linux. If Bitstream cannot o
 | Windows WASAPI | Exclusive mode at the source rate | Shared mode with conversion on the selected endpoint |
 | Windows ASIO (64-bit) | The installed driver accepts the source rate and preserves sample values | Bitstream packs PCM into the driver's sample format and reports when the format cannot preserve the source precision. A rejected rate or unavailable driver produces an output error. |
 | Linux ALSA | Raw `hw:` for mono or stereo, with hardware rate, format, channels, and significant bits checked | System default via PipeWire, PulseAudio, or the configured ALSA default, tried in that order |
+| OS audio mixer | | WASAPI shared mode on Windows. PipeWire, PulseAudio, or ALSA software mixing on Linux. |
 
-WASAPI shared mode goes through the Windows audio engine. PulseAudio and PipeWire can mix and resample. Bitstream uses those paths for fallback. On Linux, select an explicit hardware output when the system default cannot be matched to a hardware PCM. Another application or desktop sound server can keep a device busy. [WASAPI exclusive mode](https://learn.microsoft.com/windows/desktop/coreaudio/exclusive-mode-streams) · [ALSA PCM plugins](https://www.alsa-project.org/alsa-doc/alsa-lib/pcm_plugins.html) · [PipeWire stream rates](https://docs.pipewire.org/page_man_pipewire_1.html)
+WASAPI shared mode goes through the Windows audio engine. PulseAudio and PipeWire can mix and resample. On Linux, listing individual mixer outputs uses `pw-dump` with the PipeWire ALSA plugin, or `pactl` with the PulseAudio ALSA plugin. The mixer default can also use ALSA's `dmix` on systems without a sound server. On Linux, select an explicit hardware output when the system default cannot be matched to a hardware PCM. Another application or desktop sound server can keep a device busy. [WASAPI exclusive mode](https://learn.microsoft.com/windows/desktop/coreaudio/exclusive-mode-streams) · [ALSA PCM plugins](https://www.alsa-project.org/alsa-doc/alsa-lib/pcm_plugins.html) · [PipeWire stream rates](https://docs.pipewire.org/page_man_pipewire_1.html)
 
 WASAPI exclusive and raw ALSA are attempted for 16- and 24-bit integer PCM at the track's rate. A wider device container can preserve the original sample bits through padding. **Bit-perfect** indicates a direct PCM route with no DSP active or still buffered. Analyzers pass the samples through unchanged. Verification beyond the driver boundary requires digital loopback capture.
 
@@ -87,10 +88,10 @@ Drag an available plugin to any position in the active chain, or use its **+** b
 
 PCM flows through up to eight active instances from top to bottom, including DSD converted to PCM. Analyzers measure the signal at their position and pass it through unchanged. DSP plugins pass their processed output to the next entry. You can add the same plugin multiple times and place separate analyzers before and after a DSP effect. Multiple active copies show matching instance numbers in the chain and in their windows. Each copy keeps its number when you reorder the chain. Double-click an available entry to preview its controls or an active entry to open its live meters and settings in a resizable window. Double-click the active entry again to focus its window. Choose **Back to player** to return to the queue while the plugin windows remain open.
 
-Compile the supplied sample-peak meter, True Peak Meter, gain effect, Variable Loudness, vectorscope, and FFT sources into loadable `.wasm` modules in the checkout's `plugins/` folder. For an installed copy, place the compiled modules in the folder shown under **Available plugins**.
+Compile the supplied True Peak Meter, Variable Loudness, Vectorscope, and FFT sources into loadable `.wasm` modules in the checkout's `plugins/` folder. For an installed copy, place the compiled modules in the folder shown under **Available plugins**.
 
 ```sh
-cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin -- plugins/sample-peak.wat plugins/true-peak.wat plugins/gain.wat plugins/loudness.wat plugins/vectorscope.wat plugins/fft.wat
+cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin -- plugins/true-peak.wat plugins/loudness.wat plugins/vectorscope.wat plugins/fft.wat
 ```
 
 ### Variable Loudness
@@ -113,14 +114,18 @@ Open an active **Vectorscope** to view the stereo trace, correlation, and balanc
 
 ### FFT
 
-Open an active **FFT** to view the spectrum from the first nonzero bin through Nyquist, half the current PCM sample rate. New instances default to **Live**, and the window opens with **Log** and **Both** selected. Choose the transform from **FFT mode**. The chart shows the spacing in Hz per bin for the displayed frame, including while frozen.
+Open an active **FFT** to view the spectrum from the first nonzero bin through Nyquist, half the current PCM sample rate. The window opens at 960 × 440 logical pixels with all controls in one row. New instances start in **Live** mode with logarithmic amplitude, a linear frequency axis, **Both** channels, and averaging **Off**. The chart shows the spacing in Hz per bin for the displayed frame, including while frozen.
 
 | Mode | FFT size and window | Plotted bins | Bin spacing at 44.1 kHz | Updates per second |
 |---|---|---:|---:|---:|
 | Live | 2,048 samples, Hann | 1,024 | 21.53 Hz | Up to 20 |
 | Measurement | 8,192 samples, four-term Blackman–Harris | 4,096 | 5.38 Hz | Up to 10 |
 
-Measurement uses a longer window to resolve more detail and reduce leakage from strong tones. **Log** displays amplitude in dBFS, with a floor of −140 dBFS for 16-bit PCM, −160 dBFS for 24-bit PCM, and −100 dBFS for other PCM formats. **Linear** displays amplitude as a percentage of full scale.
+Measurement uses a longer window to resolve more detail and reduce leakage from strong tones. The amplitude **Log** setting displays dBFS, with a floor of −140 dBFS for 16-bit PCM, −160 dBFS for 24-bit PCM, and −100 dBFS for other PCM formats. The amplitude **Linear** setting displays a percentage of full scale.
+
+Drag the spectrum left for a more linear frequency scale or right for more logarithmic spacing. Use **Log frequency** to switch directly between linear and maximum logarithmic spacing. At maximum, the scale gives frequencies below 5 kHz more room and keeps the spacing near 0 Hz nearly linear. You can adjust the scale while the spectrum is frozen.
+
+Use the **Averaging** slider to select 0 (**Off**) through 50 spectra. Each update averages each bin's linear amplitude over that many recent spectra. While the average fills, it uses the spectra collected so far. A new stream or FFT mode starts a fresh average. While the display is frozen, averaging continues and the latest result appears when you resume.
 
 **Both** combines the first two channels by power so that opposite-polarity signals remain visible. Choose **Left** or **Right** to inspect one channel. On mono input, all three choices show the same spectrum. **Freeze** holds the displayed frame while playback continues. You can inspect another channel of that frame or press **Freeze** again to resume updates.
 

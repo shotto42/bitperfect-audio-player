@@ -173,6 +173,22 @@ async fn audio_devices() -> Reply<Vec<output::Device>> {
     blocking(output::devices).await
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MixerDevices {
+    direct_backend: &'static str,
+    devices: Vec<output::Device>,
+}
+
+#[tauri::command]
+async fn mixer_devices() -> Reply<MixerDevices> {
+    let devices = blocking(output::mixer_devices).await?;
+    Ok(MixerDevices {
+        direct_backend: if cfg!(windows) { "WASAPI" } else { "ALSA" },
+        devices,
+    })
+}
+
 #[tauri::command]
 async fn asio_devices() -> Reply<Option<Vec<output::Device>>> {
     if output::ASIO_AVAILABLE {
@@ -284,7 +300,7 @@ async fn open_plugin_window(
     let (width, height, min_width, min_height) = if plugin.plugin.scope {
         (610.0, 650.0, 345.0, 375.0)
     } else if plugin.plugin.spectrum {
-        (720.0, 440.0, 345.0, 285.0)
+        (960.0, 440.0, 345.0, 315.0)
     } else if plugin.plugin.true_peak {
         (640.0, 545.0, 365.0, 410.0)
     } else {
@@ -378,6 +394,18 @@ fn set_plugin_window_param(
         .map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+fn set_plugin_window_averaging(
+    window: WebviewWindow,
+    player: State<'_, Player>,
+    frames: usize,
+) -> Reply<()> {
+    let id = plugin_window_id(&window)?;
+    player
+        .send(Message::SpectrumAveraging { id, frames })
+        .map_err(|error| error.to_string())
+}
+
 fn plugins_folder(app: &AppHandle) -> tauri::Result<PathBuf> {
     if let Ok(executable) = std::env::current_exe()
         && let Some(bin) = executable.parent()
@@ -422,6 +450,7 @@ pub fn run() {
             inspect_files,
             track_artwork,
             audio_devices,
+            mixer_devices,
             asio_devices,
             asio_settings,
             playback_state,
@@ -431,7 +460,8 @@ pub fn run() {
             open_plugin_window,
             plugin_window_state,
             plugin_window_peak_levels,
-            set_plugin_window_param
+            set_plugin_window_param,
+            set_plugin_window_averaging
         ])
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, WindowEvent::Destroyed) {

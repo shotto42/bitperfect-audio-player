@@ -44,6 +44,14 @@ pub fn devices() -> Result<Vec<Device>> {
 }
 
 pub fn open(format: Format, device_id: &str, stream: StreamKind) -> Result<Output> {
+    open_output(format, device_id, stream, false)
+}
+
+pub fn open_mixer(format: Format, device_id: &str, stream: StreamKind) -> Result<Output> {
+    open_output(format, device_id, stream, true)
+}
+
+fn open_output(format: Format, device_id: &str, stream: StreamKind, mixer: bool) -> Result<Output> {
     let apartment = Apartment::enter()?;
     let enumerator = DeviceEnumerator::new()?;
     let device = if device_id.is_empty() {
@@ -53,7 +61,9 @@ pub fn open(format: Format, device_id: &str, stream: StreamKind) -> Result<Outpu
     }
     .context("The selected Windows audio output is unavailable")?;
     let name = device.get_friendlyname()?;
-    let reason = if format.direct() {
+    let reason = if mixer {
+        None
+    } else if format.direct() {
         match open_exclusive(&device, format, stream) {
             Ok((sink, encoding)) => {
                 return Ok(Output {
@@ -68,16 +78,21 @@ pub fn open(format: Format, device_id: &str, stream: StreamKind) -> Result<Outpu
                     },
                 });
             }
-            Err(error) => format!(
+            Err(error) => Some(format!(
                 "Exclusive output rejected {}-bit / {} Hz PCM or is unavailable. {error}",
                 format.depth, format.rate
-            ),
+            )),
         }
     } else {
-        unavailable_format(format)
+        Some(unavailable_format(format))
     };
     if stream == StreamKind::Dop {
-        bail!("{reason}");
+        bail!(
+            "{}",
+            reason
+                .as_deref()
+                .unwrap_or("DoP requires exclusive output.")
+        );
     }
 
     let encoding = if format.floating {
@@ -97,7 +112,10 @@ pub fn open(format: Format, device_id: &str, stream: StreamKind) -> Result<Outpu
             },
             None,
         )
-        .with_context(|| format!("Cannot open WASAPI shared output. {reason}"))?;
+        .with_context(|| match &reason {
+            Some(reason) => format!("Cannot open WASAPI shared output. {reason}"),
+            None => "Cannot open WASAPI shared output".into(),
+        })?;
 
     Ok(Output {
         sink: Box::new(
@@ -108,7 +126,7 @@ pub fn open(format: Format, device_id: &str, stream: StreamKind) -> Result<Outpu
             backend: "WASAPI shared",
             device: name,
             direct: false,
-            reason: Some(reason),
+            reason,
             dsd: None,
         },
     })

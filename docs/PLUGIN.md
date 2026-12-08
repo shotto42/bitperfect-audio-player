@@ -4,10 +4,10 @@ Bitstream hosts WebAssembly core modules through Wasmi. An **Analyzer** measures
 
 ## Start with an example
 
-Use [sample-peak.wat](../plugins/sample-peak.wat) for a sample meter, [true-peak.wat](../plugins/true-peak.wat) for an inter-sample peak meter, [vectorscope.wat](../plugins/vectorscope.wat) for a stereo analyzer with a live trace, [fft.wat](../plugins/fft.wat) for a frequency analyzer, [gain.wat](../plugins/gain.wat) for an adjustable gain effect, or [loudness.wat](../plugins/loudness.wat) for an effect with sliders, a mode selector, and a bypass checkbox. Keep the module source in the checkout and compile WAT with the repository's [compile_plugin example](../src-tauri/examples/compile_plugin.rs).
+Use [true-peak.wat](../plugins/true-peak.wat) for an inter-sample peak meter, [vectorscope.wat](../plugins/vectorscope.wat) for a stereo analyzer with a live trace, [fft.wat](../plugins/fft.wat) for a frequency analyzer, or [loudness.wat](../plugins/loudness.wat) for an effect with sliders, a mode selector, and a bypass checkbox. Keep the module source in the checkout and compile WAT with the repository's [compile_plugin example](../src-tauri/examples/compile_plugin.rs).
 
 ```sh
-cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin -- plugins/sample-peak.wat plugins/true-peak.wat plugins/gain.wat plugins/loudness.wat plugins/vectorscope.wat plugins/fft.wat
+cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin -- plugins/true-peak.wat plugins/loudness.wat plugins/vectorscope.wat plugins/fft.wat
 ```
 
 The compiler writes a `.wasm` file beside each `.wat` input. Use the same command with the path to your own WAT file. Other toolchains can emit the same freestanding WebAssembly module if they produce the required exports and memory layout.
@@ -87,6 +87,7 @@ Set `"spectrum": true` in `bitstream.ui` to add the spectrum display to an analy
 - Write consecutive little-endian `f32` linear amplitudes relative to full scale. Reserve room for the full bin capacity in initial memory, disjoint from the PCM buffer. Omit DC. For `N` reported bins, bin `k` represents `k × rate / (2 × N)` Hz using the rate passed to `process`. Buffer index 0 is FFT bin 1, and the last index is Nyquist.
 - To enable the channel selector, export `spectrum_channels_ptr`. Reserve room for twice the full bin capacity and keep the channel buffer inside initial memory and disjoint from the PCM and combined buffers. For `N` reported bins, write `N` left bins immediately followed by `N` right bins in the same format as the combined spectrum. Update all three spectra from the same PCM frames.
 - The example analyzes the latest 2,048 frames with a periodic Hann window in Live mode or 8,192 frames with a periodic four-term Blackman–Harris window in Measurement mode. Both subtract the window-weighted mean. The example combines the first two channels by power and mirrors mono. The host displays amplitudes in percent of full scale or in dBFS.
+- The host's **Averaging** control is specific to each active instance. The worker keeps up to 50 spectra and averages the selected number of recent linear amplitudes for each combined, left, and right bin before the display converts them to dBFS or percent. At 0, the display uses the latest spectrum. The worker counts every new spectrum the module returns, and resets its history on a stream reset, an analysis gap, or a bin count change.
 - The log scale displays 16-bit PCM from −140 to 0 dBFS and 24-bit PCM from −160 to 0 dBFS. Other PCM formats use a floor of −100 dBFS. Actual noise per bin depends on the window and signal.
 
 ### Expose true-peak meters and a histogram
@@ -103,9 +104,9 @@ Set `"truePeak": true` in `bitstream.ui` on an analyzer and declare eight meters
 1. Confirm the compiled module appears under **Available plugins**. Check any loader error shown in that view before adding it to the chain.
 2. Activate it and double-click its active entry. Play a local audio file and check that meters update and changes to controls affect that instance.
 3. If the plugin supports both PCM kinds, test an integer lossless track and a lossy track that decodes to float. Exercise the rates, channel counts, and short blocks your algorithm supports.
-4. For a DSP plugin, place copies of the sample-peak analyzer before and after it and compare their readings. For an analyzer, confirm that activating it alone preserves the direct route and the sample values. Add two copies of an adjustable plugin to verify that their settings are independent.
+4. For a DSP plugin, place copies of True Peak Meter before and after it and compare their readings. For an analyzer, confirm that activating it alone preserves the direct route and the sample values. Add two copies of an adjustable plugin to verify that their settings are independent.
 5. For the vectorscope, check a centered in-phase tone for a vertical line and +1 correlation, an opposite-polarity pair for a horizontal line and −1 correlation, and a left-only tone for the left diagonal and −1 balance. Resize the live window while a trace is held to verify that the grid and trace scale together.
-6. For the FFT, play a 750 Hz tone at 48 kHz and check for a peak at bin 32 and an axis ending at 24 kHz. At 96 kHz, the same tone moves to bin 16 and the axis ends at 48 kHz. A half-scale tone reads 50% or approximately −6 dBFS. A constant signal produces no visible peak.
+6. For the FFT, play a 750 Hz tone at 48 kHz and check for a peak at bin 32 in Live and bin 128 in Measurement, with Nyquist at 24 kHz in both. At 96 kHz, expect bins 16 and 64, with Nyquist at 48 kHz. Drag the frequency axis and check that the peak follows the grid. A half-scale tone reads 50% or approximately −6 dBFS. Use a tone that switches between two levels to compare **Averaging** at 0 and 50. A constant signal produces no visible peak.
 7. For the True Peak Meter, play a faded 12 kHz tone at 48 kHz with samples `+0.9, +0.9, −0.9, −0.9` at steady state. Check for approximately +2.14 dBTP and histogram activity above zero. With the opposite polarity on the right, the Side peak matches Left and Right and Mid stays silent.
 
 Run the host's [Rust tests](../AGENTS.md#build-and-verification) when changing the ABI or chain processing. The tests in [plugin.rs](../src-tauri/src/plugin.rs) exercise the example modules, ordered processing, independent instances, and fuel exhaustion.

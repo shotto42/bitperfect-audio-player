@@ -27,11 +27,11 @@ pub fn asio_control_panel(_: &str) -> Result<()> {
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
-pub use linux::{devices, open};
+pub use linux::{devices, mixer_devices, open, open_mixer};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{devices, open};
+pub use windows::{devices, devices as mixer_devices, open, open_mixer};
 
 #[derive(Serialize)]
 pub struct Device {
@@ -82,6 +82,17 @@ pub enum PcmBackend {
     #[default]
     System,
     Asio,
+    Mixer,
+}
+
+impl PcmBackend {
+    pub fn dsd_mode(self, mode: dsd::Mode) -> dsd::Mode {
+        if self == Self::Mixer {
+            dsd::Mode::Pcm
+        } else {
+            mode
+        }
+    }
 }
 
 pub trait Sink {

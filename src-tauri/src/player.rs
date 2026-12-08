@@ -111,6 +111,10 @@ pub enum Message {
     AsioSettings(String),
     PluginCatalog(PluginCatalog),
     Plugin(PluginAction),
+    SpectrumAveraging {
+        id: u32,
+        frames: usize,
+    },
 }
 
 pub struct Player {
@@ -195,6 +199,7 @@ impl Selected {
         match self.pcm_backend {
             PcmBackend::System => output::open(format, &self.device, stream),
             PcmBackend::Asio => output::open_asio(format, &self.asio_device, false),
+            PcmBackend::Mixer => output::open_mixer(format, &self.device, stream),
         }
     }
 }
@@ -293,7 +298,7 @@ impl Worker {
                 self.track = Some(Selected {
                     path,
                     device,
-                    dsd_mode,
+                    dsd_mode: pcm_backend.dsd_mode(dsd_mode),
                     asio_device,
                     pcm_rate,
                     pcm_backend,
@@ -366,13 +371,14 @@ impl Worker {
                                     route.mode == DsdMode::Pcm
                                 });
                             let backend = pcm_backend.unwrap_or(track.pcm_backend);
+                            let mode = backend.dsd_mode(mode);
                             let uses_asio = (dsd && mode == DsdMode::Native)
                                 || (uses_pcm && backend == PcmBackend::Asio);
-                            let uses_system = (dsd && mode == DsdMode::Dop)
-                                || (uses_pcm && backend == PcmBackend::System);
+                            let uses_device = (dsd && mode == DsdMode::Dop)
+                                || (uses_pcm && backend != PcmBackend::Asio);
                             let changed = (dsd && track.dsd_mode != mode)
                                 || (uses_pcm && backend != track.pcm_backend)
-                                || (uses_system
+                                || (uses_device
                                     && device.as_ref().is_some_and(|id| *id != track.device))
                                 || (dsd
                                     && uses_pcm
@@ -428,6 +434,13 @@ impl Worker {
             }
             Message::Plugin(action) => {
                 if let Err(error) = self.plugin_action(action) {
+                    self.notice(error);
+                }
+            }
+            Message::SpectrumAveraging { id, frames } => {
+                if let Some(plugin) = self.plugins.iter_mut().find(|plugin| plugin.view.id == id)
+                    && let Err(error) = plugin.set_spectrum_averaging(frames)
+                {
                     self.notice(error);
                 }
             }

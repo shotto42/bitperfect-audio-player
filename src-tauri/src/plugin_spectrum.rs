@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     ops::Range,
     sync::{
         Arc, Mutex,
@@ -18,6 +19,7 @@ use super::{BLOCK_FRAMES, MAX_CHANNELS, PluginInstance, PluginView};
 use crate::media::Format;
 
 pub(super) const SPECTRUM_BINS: usize = 1024;
+pub(super) const MAX_AVERAGING: usize = 50;
 const MAX_SPECTRUM_BINS: usize = 4096;
 const UPDATE_INTERVAL: Duration = Duration::from_millis(50);
 const HIGH_RESOLUTION_INTERVAL: Duration = Duration::from_millis(100);
@@ -33,6 +35,99 @@ pub struct SpectrumFrame {
     pub(super) bins: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) channel_bins: Option<String>,
+}
+
+struct SpectrumSamples {
+    bin_count: usize,
+    amplitudes: Vec<f32>,
+}
+
+#[derive(Default)]
+struct SpectrumAverage {
+    window: usize,
+    history: VecDeque<SpectrumSamples>,
+    sums: Vec<f64>,
+}
+
+fn average_amplitude(value: f32) -> f64 {
+    if value.is_finite() {
+        f64::from(value.max(0.0))
+    } else {
+        0.0
+    }
+}
+
+impl SpectrumAverage {
+    fn clear(&mut self) {
+        self.history.clear();
+        self.sums.clear();
+    }
+
+    fn set_window(&mut self, window: usize) {
+        self.window = window;
+        self.sums.clear();
+        if window > 1
+            && let Some(latest) = self.history.back()
+        {
+            self.sums.resize(latest.amplitudes.len(), 0.0);
+            for frame in self.history.iter().rev().take(window) {
+                for (sum, &amplitude) in self.sums.iter_mut().zip(&frame.amplitudes) {
+                    *sum += average_amplitude(amplitude);
+                }
+            }
+        }
+    }
+
+    fn push(&mut self, frame: SpectrumSamples) {
+        if self
+            .history
+            .back()
+            .is_some_and(|latest| latest.bin_count != frame.bin_count)
+        {
+            self.clear();
+        }
+        if self.window > 1 {
+            self.sums.resize(frame.amplitudes.len(), 0.0);
+            if self.history.len() >= self.window {
+                let expired = &self.history[self.history.len() - self.window];
+                for (sum, &amplitude) in self.sums.iter_mut().zip(&expired.amplitudes) {
+                    *sum -= average_amplitude(amplitude);
+                }
+            }
+            for (sum, &amplitude) in self.sums.iter_mut().zip(&frame.amplitudes) {
+                *sum += average_amplitude(amplitude);
+            }
+        }
+        if self.history.len() == MAX_AVERAGING {
+            self.history.pop_front();
+        }
+        self.history.push_back(frame);
+    }
+
+    fn frame(&self, format: Format) -> Option<Arc<SpectrumFrame>> {
+        let latest = self.history.back()?;
+        let count = self.window.min(self.history.len());
+        let bytes: Vec<_> = if count > 1 {
+            self.sums
+                .iter()
+                .flat_map(|&sum| ((sum / count as f64) as f32).to_le_bytes())
+                .collect()
+        } else {
+            latest
+                .amplitudes
+                .iter()
+                .flat_map(|value| value.to_le_bytes())
+                .collect()
+        };
+        let (bins, channels) = bytes.split_at(latest.bin_count * size_of::<f32>());
+        Some(Arc::new(SpectrumFrame {
+            sample_rate: format.rate,
+            bit_depth: (!format.floating).then_some(format.depth),
+            bin_count: latest.bin_count,
+            bins: STANDARD.encode(bins),
+            channel_bins: (!channels.is_empty()).then(|| STANDARD.encode(channels)),
+        }))
+    }
 }
 
 pub(super) struct Spectrum {
@@ -96,8 +191,7 @@ impl Spectrum {
         &self,
         store: &mut Store<StoreLimits>,
         memory: Memory,
-        format: Format,
-    ) -> Result<Option<Arc<SpectrumFrame>>> {
+    ) -> Result<Option<SpectrumSamples>> {
         let fuel = if self.max_bins.is_some() {
             5_000_000
         } else {
@@ -117,16 +211,23 @@ impl Spectrum {
         };
         let bytes = bin_count * size_of::<f32>();
         let data = memory.data(store);
-        Ok(Some(Arc::new(SpectrumFrame {
-            sample_rate: format.rate,
-            bit_depth: (!format.floating).then_some(format.depth),
+        let channels = self
+            .channels
+            .as_ref()
+            .map(|range| &data[range.start..range.start + 2 * bytes])
+            .unwrap_or_default();
+        let (bins, _) = data[self.bins.start..self.bins.start + bytes].as_chunks();
+        let (channels, _) = channels.as_chunks();
+        let amplitudes = bins
+            .iter()
+            .chain(channels)
+            .copied()
+            .map(f32::from_le_bytes)
+            .collect();
+        Ok(Some(SpectrumSamples {
             bin_count,
-            bins: STANDARD.encode(&data[self.bins.start..self.bins.start + bytes]),
-            channel_bins: self
-                .channels
-                .as_ref()
-                .map(|range| STANDARD.encode(&data[range.start..range.start + 2 * bytes])),
-        })))
+            amplitudes,
+        }))
     }
 }
 
@@ -140,6 +241,7 @@ struct Position {
 enum Work {
     Pcm(Position, Vec<i32>),
     Param(usize, f32),
+    Averaging(usize),
     Reset,
 }
 
@@ -225,6 +327,12 @@ impl SpectrumWorker {
             .context("Spectrum analyzer stopped")
     }
 
+    pub(super) fn set_averaging(&self, frames: usize) -> Result<()> {
+        self.work
+            .send(Work::Averaging(frames))
+            .context("Spectrum analyzer stopped")
+    }
+
     pub(super) fn publish(&self, view: &mut PluginView) -> Result<()> {
         // A window can keep its previous frame while a newer one is published.
         let update = self
@@ -263,6 +371,7 @@ fn analyze(
     let mut dirty = false;
     let mut next_update = Instant::now() + UPDATE_INTERVAL;
     let mut output = Vec::new();
+    let mut average = SpectrumAverage::default();
     loop {
         if shared.generation.load(Ordering::Relaxed) == STOPPED {
             return Ok(());
@@ -273,7 +382,15 @@ fn analyze(
                 if let Some(position) = previous
                     .filter(|last| last.generation == shared.generation.load(Ordering::Relaxed))
                 {
-                    publish(&mut instance, &mut view, position, shared)?;
+                    let spectrum = instance
+                        .spectrum
+                        .as_ref()
+                        .expect("spectrum exports validated");
+                    if let Some(frame) = spectrum.read(&mut instance.store, instance.memory)? {
+                        average.push(frame);
+                        view.spectrum_data = average.frame(position.format);
+                    }
+                    publish(&view, position, shared);
                 }
                 dirty = false;
                 let interval = match &view.spectrum_data {
@@ -302,12 +419,23 @@ fn analyze(
                     .as_ref()
                     .is_some_and(|spectrum| spectrum.max_bins.is_some())
                 {
+                    average.clear();
                     view.spectrum_data = None;
                     dirty |= previous.is_some();
                 }
             }
+            Work::Averaging(frames) => {
+                average.set_window(frames);
+                if let Some(position) = previous
+                    .filter(|last| last.generation == shared.generation.load(Ordering::Relaxed))
+                {
+                    view.spectrum_data = average.frame(position.format);
+                    publish(&view, position, shared);
+                }
+            }
             Work::Reset => {
                 instance.reset()?;
+                average.clear();
                 view.clear_measurements();
                 previous = None;
                 dirty = false;
@@ -316,6 +444,7 @@ fn analyze(
                 if position.generation == shared.generation.load(Ordering::Relaxed) {
                     if previous.is_some_and(|last| last.block.wrapping_add(1) != position.block) {
                         instance.reset()?;
+                        average.clear();
                         view.clear_measurements();
                     }
                     instance.run(&buffer, position.format, &mut output, &mut view)?;
@@ -330,31 +459,82 @@ fn analyze(
     }
 }
 
-fn publish(
-    instance: &mut PluginInstance,
-    view: &mut PluginView,
-    position: Position,
-    shared: &Shared,
-) -> Result<()> {
-    let spectrum = instance
-        .spectrum
-        .as_ref()
-        .expect("spectrum exports validated");
-    if let Some(frame) = spectrum.read(&mut instance.store, instance.memory, position.format)? {
-        view.spectrum_data = Some(frame);
-    }
+fn publish(view: &PluginView, position: Position, shared: &Shared) {
     *shared.latest.lock().expect("spectrum update mutex") = Some(Ok(Update {
         generation: position.generation,
         spectrum: view.spectrum_data.clone(),
         meters: view.meters.iter().map(|meter| meter.value).collect(),
     }));
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::plugin::PluginDefinition;
+
+    #[test]
+    fn spectrum_average_uses_the_most_recent_frames_for_each_bin_and_channel() {
+        let format = Format {
+            rate: 48_000,
+            channels: 2,
+            mask: 3,
+            depth: 24,
+            floating: false,
+        };
+        let mut average = SpectrumAverage::default();
+        let samples = |value| SpectrumSamples {
+            bin_count: 2,
+            amplitudes: vec![value, value * 2.0, value * 3.0, 0.0, 0.0, value * 4.0],
+        };
+        let assert_frame = |average: &SpectrumAverage, expected: f32| {
+            let frame = average.frame(format).unwrap();
+            let decode = |bins: &str| {
+                let bytes = STANDARD.decode(bins).unwrap();
+                bytes
+                    .as_chunks()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(f32::from_le_bytes)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(decode(&frame.bins), [expected, expected * 2.0]);
+            assert_eq!(
+                decode(frame.channel_bins.as_deref().unwrap()),
+                [expected * 3.0, 0.0, 0.0, expected * 4.0]
+            );
+        };
+
+        average.set_window(50);
+        average.push(samples(1.0));
+        assert_frame(&average, 1.0);
+        average.push(samples(2.0));
+        assert_frame(&average, 1.5);
+        for value in 3..=52 {
+            average.push(samples(value as f32));
+        }
+        assert_frame(&average, 27.5); // Frames 3 through 52.
+        average.set_window(2);
+        average.push(samples(52.0));
+        assert_frame(&average, 52.0); // Identical consecutive spectra both count.
+        average.set_window(0);
+        average.push(samples(100.0));
+        assert_frame(&average, 100.0);
+        average.set_window(3);
+        assert_frame(&average, 68.0);
+
+        average.push(SpectrumSamples {
+            bin_count: 3,
+            amplitudes: vec![0.25, 0.5, 0.75],
+        });
+        assert_eq!(average.history.len(), 1);
+        assert_eq!(average.sums, [0.25, 0.5, 0.75]);
+        average.clear();
+        assert!(average.frame(format).is_none());
+        average.push(samples(6.0));
+        average.push(samples(8.0));
+        assert_frame(&average, 7.0);
+    }
 
     #[test]
     fn stalled_spectrum_worker_drops_pcm_and_ignores_stale_frames() {

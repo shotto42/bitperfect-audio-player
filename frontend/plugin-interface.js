@@ -17,12 +17,17 @@ function meterValue(value, unit) {
   return value == null ? "—" : `${Number(value.toFixed(2))}${unit ? ` ${unit}` : ""}`;
 }
 
-export function mountPluginInterface(panel, error, plugin, onChange, readPeakLevels) {
+export function mountPluginInterface(panel, error, plugin, onChange, readPeakLevels, onAveraging) {
   charts.get(panel)?.dispose();
   charts.delete(panel);
   panel.replaceChildren();
   const scope = plugin.scope ? mountScope(panel, !onChange) : null;
-  const spectrum = plugin.spectrum ? mountSpectrum(panel, !onChange, plugin.spectrumChannels) : null;
+  const spectrum = plugin.spectrum ? mountSpectrum(panel, {
+    preview: !onChange,
+    hasChannels: plugin.spectrumChannels,
+    averaging: plugin.spectrumAveraging,
+    onAveraging,
+  }) : null;
   const truePeak = plugin.truePeak
     ? mountTruePeak(panel, plugin.meters.slice(0, 4).map((meter) => meter.label),
         readPeakLevels, plugin.peakHistogramBins)
@@ -79,7 +84,11 @@ export function mountPluginInterface(panel, error, plugin, onChange, readPeakLev
       }
       wrapper.append(node("span", null, control.label), input);
       if (spectrum?.toolbar) spectrum.toolbar.insertBefore(wrapper, spectrum.toolbar.lastElementChild);
-      else panel.append(wrapper);
+      else if (plugin.name === "Variable Loudness" && control.label === "Filter") {
+        panel.insertBefore(wrapper, panel.querySelector(".plugin-slider"));
+      } else {
+        panel.append(wrapper);
+      }
       return { input };
     }
     const input = node("input");
@@ -88,14 +97,17 @@ export function mountPluginInterface(panel, error, plugin, onChange, readPeakLev
     input.max = control.max;
     input.step = control.step;
     input.setAttribute("aria-label", control.label);
+    wrapper.classList.add("plugin-slider");
+    const caption = node("span", "plugin-slider-caption");
     const value = node("span", "plugin-value");
+    caption.append(node("span", null, control.label), value);
     if (onChange) {
       input.addEventListener("input", () => {
         text(value, meterValue(input.valueAsNumber, control.unit));
         onChange(index, input.valueAsNumber);
       });
     }
-    wrapper.append(node("span", null, control.label), input, value);
+    wrapper.append(caption, input);
     panel.append(wrapper);
     return { input, value };
   });
@@ -104,7 +116,7 @@ export function mountPluginInterface(panel, error, plugin, onChange, readPeakLev
     error.hidden = !current.error;
     text(error, current.error ? `Bypassed · ${current.error}` : "");
     const live = playing && !current.error;
-    spectrum?.update(live ? frame : null);
+    spectrum?.update(live ? frame : null, Boolean(current.error));
     truePeak?.update(current.meters, peakHistogram);
     if (!truePeak && (!scope || scope.update(trace, live))) {
       current.meters.forEach((meter, index) => meters[index](!scope || live ? meter.value : null));

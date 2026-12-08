@@ -1,15 +1,20 @@
-use std::{ffi::CString, io, ptr};
+use std::{ffi::CString, io, process::Command, ptr};
 
 use alsa::{
     Direction, card,
     ctl::{Ctl, DeviceIter},
+    device_name::HintIter,
     pcm::PCM,
 };
 use alsa_sys as sys;
 use anyhow::{Context, Result, bail};
+use serde_json::Value;
 
 use super::{Device, Encoding, Output, Route, Sink, StreamKind, unavailable_format};
 use crate::media::Format;
+
+const SOUND_SERVERS: [(&str, &str); 2] =
+    [("plug:pipewire", "PipeWire"), ("plug:pulse", "PulseAudio")];
 
 pub fn devices() -> Result<Vec<Device>> {
     let mut devices = Vec::new();
@@ -29,6 +34,76 @@ pub fn devices() -> Result<Vec<Device>> {
         }
     }
     Ok(devices)
+}
+
+pub fn mixer_devices() -> Result<Vec<Device>> {
+    let pcms: Vec<_> = HintIter::new_str(None, "pcm")
+        .into_iter()
+        .flatten()
+        .filter_map(|hint| hint.name)
+        .collect();
+    if pcms.iter().any(|name| name == "pipewire") {
+        let sinks: Vec<_> = query_sinks("pw-dump", &["Node"])
+            .into_iter()
+            .filter_map(|node| {
+                let props = &node["info"]["props"];
+                if props["media.class"].as_str()? != "Audio/Sink" {
+                    return None;
+                }
+                mixer_device(
+                    "pipewire",
+                    props["node.name"].as_str()?,
+                    props["node.description"]
+                        .as_str()
+                        .or(props["node.nick"].as_str()),
+                )
+            })
+            .collect();
+        if !sinks.is_empty() {
+            return Ok(sinks);
+        }
+    }
+
+    // PulseAudio discovery also works with the PipeWire PulseAudio server.
+    if pcms.iter().any(|name| name == "pulse") {
+        return Ok(query_sinks("pactl", &["--format=json", "list", "sinks"])
+            .into_iter()
+            .filter_map(|sink| {
+                mixer_device(
+                    "pulse",
+                    sink["name"].as_str()?,
+                    sink["description"].as_str(),
+                )
+            })
+            .collect());
+    }
+    Ok(Vec::new())
+}
+
+fn query_sinks(program: &str, args: &[&str]) -> Vec<Value> {
+    Command::new(program)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| serde_json::from_slice(&output.stdout).ok())
+        .unwrap_or_default()
+}
+
+fn mixer_device(server: &str, target: &str, description: Option<&str>) -> Option<Device> {
+    valid_target(target).then(|| Device {
+        id: format!("{server}:{target}"),
+        name: description.unwrap_or(target).into(),
+    })
+}
+
+fn valid_target(target: &str) -> bool {
+    // ALSA expands colons, commas and other punctuation as configuration syntax.
+    !target.is_empty()
+        && target != "-1"
+        && target
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
 }
 
 fn default_hardware(devices: &[Device]) -> Option<&Device> {
@@ -73,31 +148,65 @@ pub fn open(format: Format, device_id: &str, stream: StreamKind) -> Result<Outpu
         bail!("{reason}");
     }
 
+    let mut output = open_mixer_default(format, ("plug:default", "ALSA default"))
+        .with_context(|| format!("Cannot open the Linux desktop audio output. {reason}"))?;
+    output.route.reason = Some(reason);
+    Ok(output)
+}
+
+pub fn open_mixer(format: Format, device_id: &str, stream: StreamKind) -> Result<Output> {
+    if stream == StreamKind::Dop {
+        bail!("DoP requires direct output.");
+    }
+    if device_id.is_empty() {
+        return open_mixer_default(format, ("plug:dmix", "ALSA mixer"))
+            .context("Cannot open the system audio mixer");
+    }
+    let (server, target) = device_id
+        .split_once(':')
+        .filter(|(_, target)| valid_target(target))
+        .context("Invalid Linux mixer output")?;
+    let (argument, backend) = match server {
+        "pipewire" => ("NODE", "PipeWire"),
+        "pulse" => ("DEVICE", "PulseAudio"),
+        _ => bail!("Unknown Linux audio mixer"),
+    };
+    open_mixer_pcm(
+        format,
+        &format!("plug:'{server}:{argument}={target}'"),
+        backend,
+        target,
+    )
+    .with_context(|| format!("Cannot open the selected {backend} output ({target})"))
+}
+
+fn open_mixer_default(format: Format, alsa_default: (&str, &'static str)) -> Result<Output> {
+    for (device, backend) in SOUND_SERVERS {
+        if let Ok(output) = open_mixer_pcm(format, device, backend, "System default") {
+            return Ok(output);
+        }
+    }
+    open_mixer_pcm(format, alsa_default.0, alsa_default.1, "System default")
+}
+
+fn open_mixer_pcm(format: Format, pcm: &str, backend: &'static str, name: &str) -> Result<Output> {
     let encoding = if format.floating {
         Encoding::F32
     } else {
         Encoding::I32
     };
-    for (device, backend) in [
-        ("plug:pipewire", "PipeWire"),
-        ("plug:pulse", "PulseAudio"),
-        ("plug:default", "ALSA default"),
-    ] {
-        if let Ok(sink) = LinuxSink::open(device, format, encoding, false) {
-            return Ok(Output {
-                sink: Box::new(sink),
-                encoding,
-                route: Route {
-                    backend,
-                    device: "System default".into(),
-                    direct: false,
-                    reason: Some(reason),
-                    dsd: None,
-                },
-            });
-        }
-    }
-    bail!("Cannot open the Linux desktop audio output. {reason}")
+    let sink = LinuxSink::open(pcm, format, encoding, false)?;
+    Ok(Output {
+        sink: Box::new(sink),
+        encoding,
+        route: Route {
+            backend,
+            device: name.into(),
+            direct: false,
+            reason: None,
+            dsd: None,
+        },
+    })
 }
 
 fn open_hardware(device: &Device, format: Format) -> Result<Output> {

@@ -194,7 +194,9 @@ body.plugin-window { display: block; min-height: 100vh; height: auto; overflow: 
 .plugin-meter { margin-top: 13px; font-size: 13px; }
 .plugin-meter label { display: flex; justify-content: space-between; gap: 8px; }
 .plugin-meter meter { width: 100%; height: 12px; accent-color: var(--green); }
-.plugin-control input[type="range"] { flex: 1; }
+.plugin-slider { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; }
+.plugin-slider-caption { display: flex; align-items: baseline; gap: 8px; }
+.plugin-slider input[type="range"] { width: 100%; }
 .plugin-control input[type="checkbox"] { accent-color: var(--accent); margin: 0; }
 .plugin-value { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .plugin-error { color: var(--danger); margin-top: 7px; overflow-wrap: anywhere; }
@@ -263,6 +265,18 @@ body.scope-window { background: #171d1c; }
   box-shadow: inset 0 1px 14px #0008;
 }
 .plugin-dialog .scope-screen { min-height: 250px; }
+.spectrum-scale-control { cursor: ew-resize; touch-action: pan-y; user-select: none; }
+.spectrum-actions { flex: 0 1 338px; max-width: 100%; }
+.spectrum-averaging {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: 8px;
+  color: var(--scope-muted);
+  font-size: 12px;
+}
+.spectrum-averaging input { flex: 1; min-width: 0; margin: 0; accent-color: var(--scope-accent); }
+.spectrum-averaging-value { min-width: 3ch; text-align: right; font-variant-numeric: tabular-nums; }
 .scope-screen canvas,
 .scope-idle { position: absolute; inset: 0; width: 100%; height: 100%; }
 .scope-idle {
@@ -277,6 +291,12 @@ body.scope-window { background: #171d1c; }
   right: 10px;
   color: #9bb6ab;
   font: 11px ui-monospace, Consolas, monospace;
+}
+@media (max-width: 390px) {
+  .spectrum-window .plugin-window-main { padding: 10px; }
+  .spectrum-window .scope-toolbar { gap: 6px; }
+  .spectrum-window .scope-toolbar button { padding-inline: 5px; }
+  .spectrum-window .scope-screen { min-height: 120px; }
 }
 .scope-meters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr)); gap: 8px; }
 .scope-meters:empty { display: none; }

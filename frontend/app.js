@@ -67,6 +67,7 @@ function report(action) {
 
 const pcmRate = $("dsd-pcm-rate");
 const savedPcmRate = localStorage.getItem("dsdPcmRate");
+const savedBackend = localStorage.getItem("pcmBackend");
 if (Array.from(pcmRate.options).some((option) => option.value === savedPcmRate)) {
   pcmRate.value = savedPcmRate;
 }
@@ -80,7 +81,8 @@ const state = {
   snapshot: { status: "idle", position: 0, plugins: [] },
   device: localStorage.getItem("audioOutput") || "",
   asioDevice: localStorage.getItem("asioDevice") || "",
-  pcmBackend: localStorage.getItem("pcmBackend") === "asio" ? "asio" : "system",
+  mixerDevice: localStorage.getItem("audioMixerOutput") || "",
+  pcmBackend: ["asio", "mixer"].includes(savedBackend) ? savedBackend : "system",
   dsdMode: localStorage.getItem("dsdMode") || "pcm",
   dsdPcmRate: pcmRate.value,
   notice: null,
@@ -313,7 +315,7 @@ function startTrack(track) {
   selectTrack(track);
   renderTransport();
   invoke("play_track", {
-    requestId, path: track.path, device: { id: state.device, pcmBackend: state.pcmBackend },
+    requestId, path: track.path, device: { id: selectedOutput(), pcmBackend: state.pcmBackend },
     dsdMode: state.dsdMode, asioDevice: state.asioDevice,
     dsdPcmRate: state.dsdPcmRate,
   }).catch((error) => {
@@ -360,14 +362,15 @@ function renderSignal(snapshot) {
       mode = !route.direct ? "fallback" : snapshot.effectActive ? "effect" : "direct";
       const effect = snapshot.effectActive ? "DSP is processing the PCM signal." : "";
       const asio = route.backend === "ASIO";
+      const mixer = !route.direct && !route.reason && !asio;
       if (route.dsd) {
-        const conversion = asio ? " · ASIO conversion" : " · OS fallback";
+        const conversion = asio ? " · ASIO conversion" : mixer ? " · OS mixer" : " · OS fallback";
         label = prefix + `DSD → PCM${!route.direct ? conversion : snapshot.effectActive ? " · DSP active" : ""}`;
         if (route.reason) mode = "fallback";
         const depth = asio && !route.direct ? "" : " / 24-bit PCM";
         detail = [`${rate(route.dsd.rate)}${depth}`, route.reason, effect].filter(Boolean).join(" · ");
       } else {
-        const fallback = asio ? "ASIO PCM conversion" : "OS audio fallback";
+        const fallback = asio ? "ASIO PCM conversion" : mixer ? "OS audio mixer" : "OS audio fallback";
         label = prefix + { fallback, effect: "DSP active", direct: "Bit-perfect" }[mode];
         detail = route.reason || effect;
       }
@@ -407,31 +410,44 @@ function renderTransport() {
 }
 
 async function refreshDevices(showError = true) {
-  const [endpoints, drivers] = await Promise.allSettled([invoke("audio_devices"), invoke("asio_devices")]);
+  const [endpoints, drivers, mixerEndpoints] = await Promise.allSettled([
+    invoke("audio_devices"), invoke("asio_devices"), invoke("mixer_devices"),
+  ]);
   const system = $("system-devices");
   const asio = $("asio-devices");
   if (drivers.status === "fulfilled") {
-    system.label = drivers.value === null ? "System audio" : "WASAPI";
     const options = (drivers.value ?? []).map(({ id, name }) => new Option(
       name.endsWith(" ASIO") ? name : `${name} · ASIO`, `asio:${id}`,
     ));
-    if (drivers.value === null) state.pcmBackend = "system";
+    if (drivers.value === null && state.pcmBackend === "asio") state.pcmBackend = "system";
     if (state.pcmBackend === "asio" && !options.some((option) => option.value === `asio:${state.asioDevice}`)) {
       options.push(new Option("Previous ASIO device · unavailable", `asio:${state.asioDevice}`));
     }
     asio.replaceChildren(...options);
     asio.hidden = !options.length;
   } else if (showError) notify(drivers.reason);
+  if (mixerEndpoints.status === "fulfilled") {
+    system.label = mixerEndpoints.value.directBackend;
+    renderEndpointOptions("mixer-devices", "mixer", mixerEndpoints.value.devices, state.mixerDevice, " · OS mixer");
+  } else if (showError) notify(mixerEndpoints.reason);
   if (endpoints.status === "fulfilled") {
-    const suffix = system.label === "WASAPI" ? " · WASAPI" : "";
-    const options = endpoints.value.map(({ id, name }) => new Option(`${name}${suffix}`, `system:${id}`));
-    if (state.device && !endpoints.value.some(({ id }) => id === state.device)) {
-      options.push(new Option(`Previous output device · unavailable${suffix}`, `system:${state.device}`));
-    }
-    system.replaceChildren(new Option(`System default${suffix}`, "system:"), ...options);
+    const suffix = system.label === "System audio" ? "" : ` · ${system.label}`;
+    renderEndpointOptions("system-devices", "system", endpoints.value, state.device, suffix);
   } else if (showError) notify(endpoints.reason);
-  $("device").value = state.pcmBackend === "asio" ? `asio:${state.asioDevice}` : `system:${state.device}`;
+  $("device").value = `${state.pcmBackend}:${state.pcmBackend === "asio" ? state.asioDevice : selectedOutput()}`;
   renderOutputOptions();
+}
+
+function renderEndpointOptions(group, backend, devices, selected, suffix) {
+  const options = devices.map(({ id, name }) => new Option(`${name}${suffix}`, `${backend}:${id}`));
+  if (selected && !devices.some(({ id }) => id === selected)) {
+    options.push(new Option(`Previous output device · unavailable${suffix}`, `${backend}:${selected}`));
+  }
+  $(group).replaceChildren(new Option(`System default${suffix}`, `${backend}:`), ...options);
+}
+
+function selectedOutput() {
+  return state.pcmBackend === "mixer" ? state.mixerDevice : state.device;
 }
 
 const pluginState = { available: [], active: [], directory: null, errors: [], previewId: null };
@@ -699,11 +715,15 @@ $("refresh-devices").addEventListener("click", () => refreshDevices());
 $("device").addEventListener("change", (event) => {
   const value = event.target.value;
   if (!value) return;
-  const id = value.slice(value.indexOf(":") + 1);
-  state.pcmBackend = value.startsWith("asio:") ? "asio" : "system";
+  const separator = value.indexOf(":");
+  const id = value.slice(separator + 1);
+  state.pcmBackend = value.slice(0, separator);
   if (state.pcmBackend === "asio") {
     state.asioDevice = id;
     localStorage.setItem("asioDevice", id);
+  } else if (state.pcmBackend === "mixer") {
+    state.mixerDevice = id;
+    localStorage.setItem("audioMixerOutput", id);
   } else {
     state.device = id;
     localStorage.setItem("audioOutput", id);
@@ -715,15 +735,17 @@ $("device").addEventListener("change", (event) => {
 });
 if (!["pcm", "dop", "native"].includes(state.dsdMode)) state.dsdMode = "pcm";
 // Older versions stored the PCM backend and native DSD device independently.
-if (state.dsdMode === "native" && state.asioDevice) state.pcmBackend = "asio";
-if (state.dsdMode === "dop" || !state.asioDevice) state.pcmBackend = "system";
+if (state.pcmBackend !== "mixer") {
+  if (state.dsdMode === "native" && state.asioDevice) state.pcmBackend = "asio";
+  if (state.dsdMode === "dop" || !state.asioDevice) state.pcmBackend = "system";
+}
 renderOutputOptions();
 
 function renderOutputOptions() {
   const asio = state.pcmBackend === "asio";
   const mode = $("dsd-mode");
   mode.querySelector('[value="native"]').hidden = !asio;
-  mode.querySelector('[value="dop"]').hidden = asio;
+  mode.querySelector('[value="dop"]').hidden = state.pcmBackend !== "system";
   if (mode.querySelector(`[value="${state.dsdMode}"]`)?.hidden !== false) state.dsdMode = "pcm";
   mode.value = state.dsdMode;
   $("asio-settings").hidden = !asio;
@@ -733,7 +755,7 @@ function renderOutputOptions() {
 function updateOutput() {
   if (state.current) control("outputSettings", {
     mode: state.dsdMode,
-    device: state.device,
+    device: selectedOutput(),
     asioDevice: state.asioDevice,
     pcmRate: state.dsdPcmRate,
     pcmBackend: state.pcmBackend,
