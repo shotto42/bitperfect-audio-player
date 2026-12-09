@@ -44,7 +44,6 @@
 
   (global $rate (mut i32) (i32.const 0))
   (global $channels (mut i32) (i32.const 0))
-  (global $depth (mut i32) (i32.const 0))
   (global $kind (mut i32) (i32.const 0))
   (global $phase_pairs (mut i32) (i32.const 0))
   (global $position (mut i32) (i32.const 0))
@@ -241,24 +240,23 @@
 
   (func (export "process")
     (param $ptr i32) (param $frames i32) (param $channels_in i32)
-    (param $rate_in i32) (param $depth_in i32) (param $kind_in i32) (result i32)
+    (param $rate_in i32) (param i32) (param $kind_in i32) (result i32)
     (local $stride i32) (local $end i32) (local $left f64) (local $right f64)
     (global.set $block_ready (i32.const 0))
     (if (i32.or (i32.eqz (local.get $rate_in)) (i32.eqz (local.get $frames)))
       (then (return (i32.const 0))))
-    (if (i32.or (i32.or (i32.ne (local.get $rate_in) (global.get $rate))
-                       (i32.ne (local.get $channels_in) (global.get $channels)))
-                (i32.or (i32.ne (local.get $depth_in) (global.get $depth))
-                       (i32.ne (local.get $kind_in) (global.get $kind))))
+    (if (i32.or (i32.ne (local.get $rate_in) (global.get $rate))
+                (i32.ne (local.get $channels_in) (global.get $channels)))
       (then
         (call $reset)
         (global.set $rate (local.get $rate_in))
         (global.set $channels (local.get $channels_in))
-        (global.set $depth (local.get $depth_in))
-        (global.set $kind (local.get $kind_in))
         (global.set $phase_pairs (select (i32.const 2)
           (select (i32.const 1) (i32.const 0) (i32.le_u (local.get $rate_in) (i32.const 96000)))
           (i32.le_u (local.get $rate_in) (i32.const 48000))))))
+    ;; Adding or removing DSP can change the PCM representation midstream.
+    ;; The filter and peak history use normalized amplitudes in either kind.
+    (global.set $kind (local.get $kind_in))
     (local.set $stride (i32.shl (local.get $channels_in) (i32.const 2)))
     (local.set $end (i32.add (local.get $ptr) (i32.mul (local.get $frames) (local.get $stride))))
     (loop $frame

@@ -8,7 +8,7 @@ Bitstream is a GPLv3-licensed desktop audio player for Windows 11 and Linux. It 
 |---|---|---|
 | Main webview | [frontend/index.html](frontend/index.html), [frontend/app.js](frontend/app.js), [frontend/style.css](frontend/style.css) | Playlist state, import, native file drop, playback controls, route labels, and plugin-chain editing |
 | Plugin windows | [frontend/plugin-window.html](frontend/plugin-window.html), [frontend/plugin-window.js](frontend/plugin-window.js), [frontend/plugin-interface.js](frontend/plugin-interface.js) | Live UI for one active instance and the same controls in the read-only library preview |
-| Analyzer charts | [frontend/plugin-scope.js](frontend/plugin-scope.js), [frontend/plugin-spectrum.js](frontend/plugin-spectrum.js), [frontend/plugin-true-peak.js](frontend/plugin-true-peak.js) | Vectorscope trace and persistence, FFT bin plotting, true-peak meters and histogram, and window-local display controls |
+| Plugin charts | [frontend/plugin-scope.js](frontend/plugin-scope.js), [frontend/plugin-spectrum.js](frontend/plugin-spectrum.js), [frontend/plugin-true-peak.js](frontend/plugin-true-peak.js), [frontend/plugin-transfer-curve.js](frontend/plugin-transfer-curve.js) | Vectorscope trace, FFT bins, true-peak meters and histogram, and tube transfer curve with live driven range |
 | Desktop boundary | [src-tauri/src/desktop.rs](src-tauri/src/desktop.rs), [src-tauri/tauri.conf.json](src-tauri/tauri.conf.json), [src-tauri/capabilities/](src-tauri/capabilities/) | Tauri setup, commands, dialog, folder expansion, window lifecycle, and packaging |
 | Media | [src-tauri/src/media.rs](src-tauri/src/media.rs) | Symphonia demuxing, PCM decoding and seeking, track metadata, DSD ID3 tags and artwork, and a Lofty fallback for WAV and AIFF tags |
 | DSD | [src-tauri/src/dsd.rs](src-tauri/src/dsd.rs), [src-tauri/src/dsd/pcm.rs](src-tauri/src/dsd/pcm.rs) | DSF and DSDIFF parsing, DST decoding, DSD seeking, DoP and native packing, and filtered 24-bit PCM conversion with Rubato resampling |
@@ -20,7 +20,7 @@ Bitstream is a GPLv3-licensed desktop audio player for Windows 11 and Linux. It 
 ## Playback flow
 
 ```text
-PCM file → Symphonia → PCM words → WASM chain → device packing → sink
+PCM file → Symphonia → PCM words → WASM chain → original PCM format → device packing → sink
 DSD file → DSF/DFF read and DST decode as needed
   ├─ PCM conversion → PCM words → WASM chain → device packing → sink
   ├─ DoP carrier → device packing → WASAPI exclusive or raw ALSA
@@ -31,7 +31,7 @@ DSD file → DSF/DFF read and DST decode as needed
 - `inspect_files` expands dropped folders, filters their contents by supported extension, and sorts each import batch by filename. File inspection, artwork lookup, and device enumeration run through `spawn_blocking`. The plugin catalog scans on a separate thread and sends changes to the playback worker.
 - The Rust worker owns the playback session, sink, and active plugins. It accepts playback and plugin actions over a message channel. Converted DSD uses a separate producer thread after the initial seek and decode. Its bounded queue lets the output worker keep handling controls and sink writes while the next block is converted. Reopening or stopping playback drops the old queue. Audio samples stay in Rust. The main view polls `playback_state`. A plugin window polls `plugin_window_state` for one instance and sends settings through `set_plugin_window_param`.
 - The frontend stores the selected direct endpoint, OS mixer endpoint, ASIO driver, PCM backend, DSD mode, and conversion rate. Preserve migration of older saved settings and keep `outputSettings` scoped to the current request ID. When a setting affects a playing stream, reopen it at the audible position. Paused playback uses the new settings on resume.
-- `media::Block` stores interleaved PCM in 32-bit words. Integer samples are signed and left-aligned at their original depth. Float samples retain their `f32` bit patterns. Only the output layer packs words into the negotiated device representation.
+- `media::Block` stores interleaved PCM in 32-bit words. Integer samples are signed and left-aligned at their original depth. Float samples retain their `f32` bit patterns. When a DSP stage is active, the chain runs in FP32 and requantizes to the original integer depth after the last stage. Analyzer-only chains keep the original PCM words. Only the output layer packs words into the negotiated device representation.
 - The worker splits PCM into blocks of up to 512 frames for plugins. It reuses buffers and keeps partial sink writes pending. Playback position uses submitted frames minus sink padding and any DoP lead-in, divided by the stream rate. Queue advancement waits for the sink to drain after decode reaches EOF.
 
 ## Direct output and format invariants
@@ -54,7 +54,8 @@ DSD file → DSF/DFF read and DST decode as needed
 - FFT amplitude scale, frequency scale, channel selection, and Freeze belong to the window. **Averaging** is a per-instance host setting. Keep its bounded history in the analysis worker so windows can skip display updates without dropping spectra from the average. Average linear amplitudes per bin and channel and clear the history at stream or transform boundaries. **FFT resolution** is a per-instance plugin parameter. The example uses a periodic four-term Blackman–Harris window with 8,192 samples at **4096** (the default) and 16,384 samples at **8192**. Both subtract the window-weighted mean and normalize amplitudes by the window sum. Keep fixed-size spectrum modules compatible with the 1,024-bin ABI default.
 - True-peak instances accumulate live peaks between window reads and retain each channel's maximum and histogram until the stream reopens. Call `finish` at PCM end of stream so the last partial histogram window and delayed filter samples are included.
 - Variable Loudness uses second-order IIR shelves with per-channel state. Recalculate the coefficients for the current PCM rate, with transitions near 120 Hz and 6 kHz capped at one quarter of the sample rate. Apply makeup gain after the shelves. Keep the 20 ms ramp across blocks and leave PCM words untouched once **Bypass** settles or both gain controls settle at 0 dB. Preserve user settings when resetting filter history.
-- The example modules are [true-peak.wat](plugins/true-peak.wat), [loudness.wat](plugins/loudness.wat), [vectorscope.wat](plugins/vectorscope.wat), and [fft.wat](plugins/fft.wat). The supported exports, buffer layout, UI metadata, build commands, and plugin smoke test are in [docs/PLUGIN.md](docs/PLUGIN.md).
+- Tube Stage reads its transfer curves from [embedded tables](plugins/tube-stage.wat) generated by [generate-tube-curves.py](scripts/generate-tube-curves.py). The plot shows the selected stage before output trim. Its driven range measures both oversampling phases after Drive. Clear the live range when playback pauses, the stream resets, or bypass settles.
+- The example modules are [true-peak.wat](plugins/true-peak.wat), [loudness.wat](plugins/loudness.wat), [vectorscope.wat](plugins/vectorscope.wat), [fft.wat](plugins/fft.wat), and [tube-stage.wat](plugins/tube-stage.wat). The supported exports, buffer layout, UI metadata, build commands, and plugin smoke test are in [docs/PLUGIN.md](docs/PLUGIN.md).
 
 ## Build and verification
 
@@ -70,6 +71,7 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml --all-features
 node --check frontend/app.js
 node --check frontend/plugin-interface.js
 node --check frontend/plugin-window.js
+node --check frontend/plugin-transfer-curve.js
 node --check frontend/plugin-scope.js
 node --check frontend/plugin-spectrum.js
 node --check frontend/plugin-true-peak.js
@@ -81,5 +83,6 @@ node --check frontend/plugin-true-peak.js
 - For main-window layout changes, check the default 1180 × 930 window with an empty queue and with a track selected. Confirm that the sidebar fits with the album and output status visible and that both PCM conversion selectors share the **DSD playback** row.
 - For plugin changes, compare analyzers placed before and after a DSP stage and check independent settings in separate windows. Verify plugin bypass on DoP and native DSD when changing the playback chain.
 - For Variable Loudness changes, check both filter modes and makeup gain. Toggle **Bypass** at nonzero settings and verify exact pass-through after the ramp and restored processing when you clear it.
+- For Tube Stage changes, check the selected transfer curve and live range when switching presets, changing Drive, and toggling Bypass. Compare the 300B harmonics at reference and low drive using the [plugin smoke test](docs/PLUGIN.md#verify-the-plugin-in-bitstream).
 - For FFT changes, check that the controls fit in one row at the default 960 × 440 window size. Play a 750 Hz tone at 48 kHz and check for bin 128 at **4096** and bin 256 at **8192**, with Nyquist at 24 kHz in both. Drag the frequency axis through its full range and check that bins follow the grid. Check Left and Right separately, change resolution while frozen, and verify that the display resumes with the new bin count and a fresh average. Check the Log floors of −140 dBFS for 16-bit PCM and −160 dBFS for 24-bit PCM.
 - Generated fixtures, compiled plugin examples, and build outputs are ignored by source control. See [Reclaim build space](README.md#reclaim-build-space) before clearing Cargo artifacts if you need to keep a local executable or installer.

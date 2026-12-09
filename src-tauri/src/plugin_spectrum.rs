@@ -15,7 +15,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Serialize;
 use wasmi::{Memory, Store, StoreLimits, TypedFunc};
 
-use super::{BLOCK_FRAMES, MAX_CHANNELS, PluginInstance, PluginView};
+use super::{BLOCK_FRAMES, MAX_CHANNELS, PluginFormat, PluginInstance, PluginView};
 use crate::media::Format;
 
 pub(super) const SPECTRUM_BINS: usize = 1024;
@@ -234,7 +234,7 @@ impl Spectrum {
 struct Position {
     generation: u64,
     block: u64,
-    format: Format,
+    format: PluginFormat,
 }
 
 enum Work {
@@ -261,7 +261,7 @@ pub(super) struct SpectrumWorker {
     free: Receiver<Vec<i32>>,
     shared: Arc<Shared>,
     block: u64,
-    format: Option<Format>,
+    format: Option<PluginFormat>,
 }
 
 impl SpectrumWorker {
@@ -296,7 +296,7 @@ impl SpectrumWorker {
         let _ = self.work.send(Work::Reset);
     }
 
-    pub(super) fn capture(&mut self, input: &[i32], format: Format, view: &mut PluginView) {
+    pub(super) fn capture(&mut self, input: &[i32], format: PluginFormat, view: &mut PluginView) {
         if input.is_empty() {
             return;
         }
@@ -393,7 +393,7 @@ fn analyze(
                         .expect("spectrum exports validated");
                     if let Some(frame) = spectrum.read(&mut instance.store, instance.memory)? {
                         average.push(frame);
-                        view.spectrum_data = average.frame(position.format);
+                        view.spectrum_data = average.frame(position.format.source);
                     }
                     publish(&view, position, shared);
                 }
@@ -429,7 +429,7 @@ fn analyze(
                 if let Some(position) = previous
                     .filter(|last| last.generation == shared.generation.load(Ordering::Relaxed))
                 {
-                    view.spectrum_data = average.frame(position.format);
+                    view.spectrum_data = average.frame(position.format.source);
                     publish(&view, position, shared);
                 }
             }
@@ -447,7 +447,7 @@ fn analyze(
                         average.clear();
                         view.clear_measurements();
                     }
-                    instance.run(&buffer, position.format, &mut output, &mut view)?;
+                    instance.run(&buffer, position.format.pcm, &mut output, &mut view)?;
                     previous = Some(position);
                     dirty = true;
                 }
@@ -562,7 +562,7 @@ mod tests {
             floating: false,
         };
         for sample in [11, 12] {
-            worker.capture(&[sample], format, &mut view);
+            worker.capture(&[sample], format.into(), &mut view);
         }
         let Work::Pcm(first, buffer) = pending.try_recv().unwrap() else {
             panic!("expected a PCM block");
@@ -570,7 +570,7 @@ mod tests {
         assert_eq!(buffer, [11]);
         assert!(pending.try_recv().is_err());
         recycle.send(buffer).unwrap();
-        worker.capture(&[13], format, &mut view);
+        worker.capture(&[13], format.into(), &mut view);
         let Work::Pcm(after_gap, buffer) = pending.try_recv().unwrap() else {
             panic!("expected another PCM block");
         };

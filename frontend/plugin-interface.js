@@ -2,6 +2,7 @@ import { node, text } from "./dom.js";
 import { mountScope, mountScopeMeter } from "./plugin-scope.js";
 import { mountSpectrum } from "./plugin-spectrum.js";
 import { mountTruePeak } from "./plugin-true-peak.js";
+import { mountTransferCurve } from "./plugin-transfer-curve.js";
 
 const charts = new WeakMap();
 
@@ -32,7 +33,10 @@ export function mountPluginInterface(panel, error, plugin, onChange, readPeakLev
     ? mountTruePeak(panel, plugin.meters.slice(0, 4).map((meter) => meter.label),
         readPeakLevels, plugin.peakHistogramBins)
     : null;
-  const chart = scope ?? spectrum ?? truePeak;
+  const transferCurve = onChange && plugin.transferCurveControl != null
+    ? mountTransferCurve(panel)
+    : null;
+  const chart = scope ?? spectrum ?? truePeak ?? transferCurve;
   if (chart) {
     charts.set(panel, chart);
   } else if (!plugin.meters.length && !plugin.controls.length) {
@@ -112,12 +116,13 @@ export function mountPluginInterface(panel, error, plugin, onChange, readPeakLev
     return { input, value };
   });
 
-  function update(current, { trace, spectrum: frame, peakHistogram, playing } = {}) {
+  function update(current, { trace, spectrum: frame, peakHistogram, playing, transferCurve: points, transferRange } = {}) {
     error.hidden = !current.error;
     text(error, current.error ? `Bypassed · ${current.error}` : "");
     const live = playing && !current.error;
     spectrum?.update(live ? frame : null, Boolean(current.error));
     truePeak?.update(current.meters, peakHistogram);
+    transferCurve?.update(points, live ? transferRange : null);
     if (!truePeak && (!scope || scope.update(trace, live))) {
       current.meters.forEach((meter, index) => meters[index](!scope || live ? meter.value : null));
     }

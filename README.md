@@ -68,7 +68,7 @@ WASAPI exclusive and raw ALSA are attempted for 16- and 24-bit integer PCM at th
 
 Tauri 2 provides the desktop application framework and native file dialogs. Its build crate and npm CLI support local builds and packaging. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
 
-Standard builds use Symphonia to decode FLAC, Apple Lossless (ALAC) in M4A, AAC-LC in M4A, MP4, and ADTS, WAV, AIFF, MP3, and Ogg Vorbis. Bitstream keeps lossless integer PCM in the integer domain. WASAPI and ALSA use their system routes for floating-point audio. ASIO can preserve floating-point samples when the driver provides a floating-point format. [Symphonia](https://github.com/pdeljanov/Symphonia) · [AAC decoder source](https://github.com/pdeljanov/Symphonia/tree/v0.5.5/symphonia-codec-aac) · [AAC patent licensing program](https://www.via-la.com/licensing-programs/aac/)
+Standard builds use Symphonia to decode FLAC, Apple Lossless (ALAC) in M4A, AAC-LC in M4A, MP4, and ADTS, WAV, AIFF, MP3, and Ogg Vorbis. Without active DSP, Bitstream keeps integer PCM at its original depth. WASAPI and ALSA use their system routes for floating-point audio. ASIO can preserve floating-point samples when the driver provides a floating-point format. [Symphonia](https://github.com/pdeljanov/Symphonia) · [AAC decoder source](https://github.com/pdeljanov/Symphonia/tree/v0.5.5/symphonia-codec-aac) · [AAC patent licensing program](https://www.via-la.com/licensing-programs/aac/)
 
 DSD playback recognizes DSD64, DSD128, DSD256, DSD512, and DSD1024 in the 44.1 kHz and 48 kHz rate families. Playback depends on the decoder, selected mode, and output device. The `dsd-file` crate reads DSF and DSDIFF, `dsd-dst` decodes DST-compressed DSD, and `dsd-pcm` provides PCM conversion and DoP packing. Rubato resamples PCM between the two rate families. [DSD file reader](https://docs.rs/dsd-file) · [DST decoder](https://docs.rs/dsd-dst) · [DSD converter](https://docs.rs/dsd-pcm)
 
@@ -88,19 +88,31 @@ Drag an available plugin to any position in the active chain, or use its **+** b
 
 PCM flows through up to eight active instances from top to bottom, including DSD converted to PCM. Analyzers measure the signal at their position and pass it through unchanged. DSP plugins pass their processed output to the next entry. You can add the same plugin multiple times and place separate analyzers before and after a DSP effect. Multiple active copies show matching instance numbers in the chain and in their windows. Each copy keeps its number when you reorder the chain. Double-click an available entry to preview its controls or an active entry to open its live meters and settings in a resizable window. Double-click the active entry again to focus its window. Choose **Back to player** to return to the queue while the plugin windows remain open.
 
-Compile the supplied True Peak Meter, Variable Loudness, Vectorscope, and FFT sources into loadable `.wasm` modules in the checkout's `plugins/` folder. For an installed copy, place the compiled modules in the folder shown under **Available plugins**.
+With an active DSP stage, every plugin in the chain receives 32-bit floating-point PCM. A peak above 0 dBFS can pass to the next stage, where you can bring it back within range before output. Bitstream requantizes integer sources to their original bit depth after the last stage. Peaks still above full scale then clip at output. Analyzer-only chains keep the original PCM words.
+
+Compile the supplied True Peak Meter, Variable Loudness, Vectorscope, FFT, and Tube Stage sources into loadable `.wasm` modules in the checkout's `plugins/` folder. For an installed copy, place the compiled modules in the folder shown under **Available plugins**.
 
 ```sh
-cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin -- plugins/true-peak.wat plugins/loudness.wat plugins/vectorscope.wat plugins/fft.wat
+cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin -- plugins/true-peak.wat plugins/loudness.wat plugins/vectorscope.wat plugins/fft.wat plugins/tube-stage.wat
 ```
 
 ### Variable Loudness
 
 Open **Variable Loudness** from the active chain, set your listening volume, then raise **Strength** to give the bass more weight. The slider sets the bass lift relative to the midrange from 0 to 8 dB in 0.5 dB steps. **Bass only** is the default. **Bass + treble** also adds a gentle treble lift equal to one quarter of Strength. At 8 dB, that gives up to 2 dB of treble lift relative to the midrange.
 
-The effect lowers the midrange to make room for the bass lift. Use **Makeup gain** to bring the overall level back up. It adds 0 to 8 dB in 0.5 dB steps after the filters. Leave some headroom on tracks with high peaks to avoid clipping. Both sliders start at 0 dB for exact PCM pass-through. The effect applies to PCM, including converted DSD.
+The effect lowers the midrange to make room for the bass lift. Use **Makeup gain** to bring the overall level back up. It adds 0 to 8 dB in 0.5 dB steps after the filters. Leave some headroom on tracks with high peaks to avoid clipping. Both sliders start at 0 dB for neutral processing. The effect applies to PCM, including converted DSD.
 
 Check **Bypass** to compare with the original signal. Clear the checkbox to hear the current filter and makeup gain settings. All control changes ramp over about 20 ms of PCM. Output buffering adds to the time before you hear the change. Bitstream counts the entry as an active DSP stage during pass-through.
+
+### Tube Stage
+
+Open an active **Tube Stage** and choose a tube profile. The **12AX7**, **12AU7**, and **6SN7** model single-ended preamps. **300B**, the default, models a single-ended Class A power stage. The **EL84**, **EL34**, **6L6GC**, and **KT88** model matched Class AB push-pull pairs. Each profile uses its own bias and load, so its balance of harmonics changes as the signal gets louder.
+
+Raise **Drive** (−36 to +18 dB) to push more of the signal into the curved part of the tube response. Tube Stage compensates for Drive in the small-signal region. Use **Output trim** (−12 to +6 dB) to level-match the processed sound or make room for peaks. Both controls start at 0 dB. Check **Bypass** to compare with the signal entering the plugin. Changes ramp over about 20 ms of playback. Bitstream counts the entry as an active DSP stage while it is in the chain.
+
+The **Transfer curve** shows normalized stage output against grid swing for the selected tube. The orange segment highlights the range the audio recently drove across all channels. Raise **Drive** to see it reach the curved regions. The curve shows the tube response before output trim. The highlight clears on pause or once bypass settles.
+
+Tube Stage applies to PCM and DSD converted to PCM. Place **FFT** or **True Peak Meter** after it to inspect the harmonics or output peaks. Even a narrow span around the center of the transfer curve can produce visible harmonics. For example, a 1 kHz sine that drives the **300B** to ±0.046× its reference swing produces peaks at 2 and 3 kHz about 53 and 92 dB below the 1 kHz tone. See the [tube stage design notes](docs/PLUGIN.md#tube-stage-curves) for the modeled operating points and test settings.
 
 ### True Peak Meter
 
@@ -146,6 +158,7 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml --all-features
 node --check frontend/app.js
 node --check frontend/plugin-interface.js
 node --check frontend/plugin-window.js
+node --check frontend/plugin-transfer-curve.js
 node --check frontend/plugin-scope.js
 node --check frontend/plugin-spectrum.js
 node --check frontend/plugin-true-peak.js

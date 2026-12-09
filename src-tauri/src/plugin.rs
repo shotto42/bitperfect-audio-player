@@ -28,13 +28,16 @@ use spectrum::{MAX_AVERAGING, Spectrum, SpectrumWorker};
 
 pub const BLOCK_FRAMES: usize = 512;
 const MAX_CHANNELS: usize = 32;
+const PCM_WORD_SCALE: f32 = 2_147_483_648.0;
 const MAX_MODULE_BYTES: u64 = 512 * 1024;
 const MAX_MEMORY: usize = 4 * 1024 * 1024;
 const MAX_UI_ITEMS: usize = 8;
+const TRANSFER_CURVE_POINTS: usize = 257;
 const QUARTER_DB_HISTOGRAM_BINS: usize = 254;
 const HALF_DB_HISTOGRAM_BINS: usize = 128;
 const WHOLE_DB_HISTOGRAM_BINS: usize = 65;
 type PeakBin = [u32; 4];
+type TransferCurve = Vec<[f32; 2]>;
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,6 +76,8 @@ struct Panel {
     spectrum: bool,
     #[serde(default, rename = "truePeak")]
     true_peak: bool,
+    #[serde(rename = "transferCurveControl")]
+    transfer_curve_control: Option<usize>,
     #[serde(default)]
     meters: Vec<Meter>,
     #[serde(default)]
@@ -104,12 +109,28 @@ pub struct PluginView {
     peak_histogram: Option<Arc<Vec<PeakBin>>>,
     #[serde(skip)]
     peak_levels: Option<Arc<Mutex<PeakLevels>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transfer_curve_control: Option<usize>,
+    #[serde(skip)]
+    transfer_curves: Option<Arc<[TransferCurve]>>,
+    #[serde(skip)]
+    transfer_range: Option<[f32; 2]>,
     meters: Vec<Meter>,
     controls: Vec<Control>,
 }
 
 #[cfg(feature = "desktop")]
 impl PluginView {
+    pub fn transfer_curve(&self) -> Option<(usize, &[[f32; 2]])> {
+        let control = self.transfer_curve_control?;
+        let preset = self.controls[control].value as usize;
+        Some((preset, self.transfer_curves.as_ref()?.get(preset)?))
+    }
+
+    pub fn transfer_range(&self) -> Option<[f32; 2]> {
+        self.transfer_range
+    }
+
     pub fn spectrum_frame(&self) -> Option<SpectrumFrame> {
         self.spectrum_data.as_deref().cloned()
     }
@@ -196,6 +217,7 @@ struct PluginInstance {
     scope: Option<ScopeBuffer>,
     spectrum: Option<Spectrum>,
     true_peak: Option<TruePeak>,
+    transfer_range: Option<Range<usize>>,
 }
 
 struct TruePeak {
@@ -261,10 +283,15 @@ impl PluginDefinition {
             "Too many plugin interface elements"
         );
         ensure!(
-            [panel.scope, panel.spectrum, panel.true_peak]
-                .into_iter()
-                .filter(|&chart| chart)
-                .count()
+            [
+                panel.scope,
+                panel.spectrum,
+                panel.true_peak,
+                panel.transfer_curve_control.is_some(),
+            ]
+            .into_iter()
+            .filter(|&chart| chart)
+            .count()
                 <= 1,
             "Plugin may declare one chart"
         );
@@ -309,6 +336,15 @@ impl PluginDefinition {
                 );
             }
         }
+        if let Some(index) = panel.transfer_curve_control {
+            ensure!(
+                panel
+                    .controls
+                    .get(index)
+                    .is_some_and(|control| !control.choices.is_empty()),
+                "The transfer curve control must be a preset selector"
+            );
+        }
 
         let name = panel
             .name
@@ -330,6 +366,9 @@ impl PluginDefinition {
             peak_histogram_bins: None,
             peak_histogram: None,
             peak_levels: None,
+            transfer_curve_control: panel.transfer_curve_control,
+            transfer_curves: None,
+            transfer_range: None,
             meters: panel.meters,
             controls: panel.controls,
         };
@@ -503,6 +542,64 @@ impl PluginInstance {
                 param.call(&mut store, (index as i32, control.value))?;
             }
         }
+        let transfer_range = if let Some(control) = view.transfer_curve_control {
+            ensure!(view.effect, "Transfer curves require a DSP plugin");
+            let range = |start: i32, bytes: usize, memory_bytes: usize| -> Result<Range<usize>> {
+                let start = start as u32 as usize;
+                let end = start
+                    .checked_add(bytes)
+                    .context("Invalid transfer curve buffer")?;
+                ensure!(
+                    start.is_multiple_of(4)
+                        && end <= memory_bytes
+                        && (end <= ptr || start >= ptr + BUFFER_BYTES),
+                    "Transfer curve data must fit in a separate aligned buffer"
+                );
+                Ok(start..end)
+            };
+            store.set_fuel(20_000)?;
+            let input_range = instance
+                .get_typed_func::<(), i32>(&store, "transfer_range_ptr")?
+                .call(&mut store, ())?;
+            let input_range = range(input_range, size_of::<[f32; 2]>(), memory.data_size(&store))?;
+            let curve = instance.get_typed_func::<i32, i32>(&store, "transfer_curve_ptr")?;
+            // Catalog validation reads and caches the static curves. Active instances
+            // share those points, so changing presets never runs graph code on playback.
+            if view.transfer_curves.is_none() {
+                let mut curves = Vec::new();
+                for preset in 0..view.controls[control].choices.len() {
+                    store.set_fuel(20_000)?;
+                    let start = curve.call(&mut store, preset as i32)?;
+                    let points = range(
+                        start,
+                        TRANSFER_CURVE_POINTS * size_of::<[f32; 2]>(),
+                        memory.data_size(&store),
+                    )?;
+                    ensure!(
+                        points.end <= input_range.start || points.start >= input_range.end,
+                        "Transfer curve and input range buffers overlap"
+                    );
+                    let points: Vec<_> = memory.data(&store)[points]
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
+                        .map(read_float_pair)
+                        .collect();
+                    ensure!(
+                        points.iter().flatten().all(|value| value.is_finite())
+                            && points[0][0] < 0.0
+                            && points[TRANSFER_CURVE_POINTS - 1][0] > 0.0
+                            && points.windows(2).all(|pair| pair[0][0] < pair[1][0]),
+                        "Transfer curve requires finite points in increasing input order"
+                    );
+                    curves.push(points);
+                }
+                view.transfer_curves = Some(curves.into());
+            }
+            Some(input_range)
+        } else {
+            None
+        };
         Ok(Self {
             store,
             memory,
@@ -514,6 +611,7 @@ impl PluginInstance {
             scope,
             spectrum,
             true_peak,
+            transfer_range,
         })
     }
 
@@ -574,6 +672,22 @@ impl PluginInstance {
         if let Some(scope) = &mut self.scope {
             scope.capture(self.memory.data(&self.store), frames);
         }
+        if let Some(range) = &self.transfer_range {
+            let bytes = self.memory.data(&self.store)[range.clone()]
+                .as_chunks::<8>()
+                .0;
+            let [low, high] = read_float_pair(&bytes[0]);
+            view.transfer_range = (low.is_finite() && high.is_finite() && low <= high).then(|| {
+                // Hold recent excursions long enough to see them at the window's poll rate.
+                let release = (-8.0 * frames as f32 / format.rate.max(1) as f32).exp();
+                let [previous_low, previous_high] = view.transfer_range.unwrap_or([low, high]);
+                let current = 1.0 - release;
+                [
+                    low.min(previous_low * release + low * current),
+                    high.max(previous_high * release + high * current),
+                ]
+            });
+        }
         if view.effect {
             let buffer = &self.memory.data(&self.store)[range];
             output.extend(buffer.as_chunks::<4>().0.iter().map(|bytes| {
@@ -612,6 +726,29 @@ impl PluginInstance {
             self.read_meters(view)?;
         }
         Ok(())
+    }
+}
+
+fn read_float_pair(bytes: &[u8; 8]) -> [f32; 2] {
+    let [a, b, c, d, e, f, g, h] = *bytes;
+    [
+        f32::from_le_bytes([a, b, c, d]),
+        f32::from_le_bytes([e, f, g, h]),
+    ]
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PluginFormat {
+    source: Format,
+    pcm: Format,
+}
+
+impl From<Format> for PluginFormat {
+    fn from(format: Format) -> Self {
+        Self {
+            source: format,
+            pcm: format,
+        }
     }
 }
 
@@ -691,8 +828,14 @@ impl Plugin {
         Ok(())
     }
 
-    pub fn run(&mut self, input: &[i32], format: Format, output: &mut Vec<i32>) -> Result<()> {
-        let channels = format.channels as usize;
+    fn run(
+        &mut self,
+        input: &[i32],
+        format: impl Into<PluginFormat>,
+        output: &mut Vec<i32>,
+    ) -> Result<()> {
+        let format = format.into();
+        let channels = format.pcm.channels as usize;
         ensure!(
             (1..=MAX_CHANNELS).contains(&channels),
             "Plugin does not support this channel count"
@@ -702,7 +845,7 @@ impl Plugin {
             "Invalid PCM block size"
         );
         match &mut self.runtime {
-            Runtime::Inline(instance) => instance.run(input, format, output, &mut self.view),
+            Runtime::Inline(instance) => instance.run(input, format.pcm, output, &mut self.view),
             Runtime::Spectrum(worker) => {
                 worker.capture(input, format, &mut self.view);
                 Ok(())
@@ -720,6 +863,7 @@ impl Plugin {
 
 impl PluginView {
     fn clear_measurements(&mut self) {
+        self.transfer_range = None;
         self.scope_data = None;
         self.spectrum_data = None;
         self.peak_histogram = None;
@@ -741,6 +885,20 @@ pub fn process_chain(
 ) {
     processed.clear();
     stage.clear();
+    let active_dsp = plugins
+        .iter()
+        .any(|plugin| plugin.view.effect && plugin.view.error.is_none());
+    let mut plugin_format = PluginFormat::from(format);
+    if active_dsp && !format.floating {
+        plugin_format.pcm.floating = true;
+        plugin_format.pcm.depth = 32;
+        processed.extend(
+            input
+                .iter()
+                .map(|&word| ((word as f32) / PCM_WORD_SCALE).to_bits() as i32),
+        );
+    }
+    let mut applied = false;
     for plugin in plugins
         .iter_mut()
         .filter(|plugin| plugin.view.error.is_none())
@@ -750,19 +908,37 @@ pub fn process_chain(
         } else {
             processed.as_slice()
         };
-        match plugin.run(samples, format, stage) {
+        match plugin.run(samples, plugin_format, stage) {
             Ok(()) if plugin.view.effect => {
                 std::mem::swap(processed, stage);
                 stage.clear();
+                applied = true;
             }
             Ok(()) => (),
             Err(error) => plugin.bypass_after_error(error),
         }
     }
-    // Keep headroom between DSP stages. Clamp floating-point output only at the sink.
+    // Keep the original words when no DSP produced output, even if an instance
+    // failed after the input had already been converted to float.
+    if !applied {
+        processed.clear();
+        return;
+    }
+
+    // Restore the source representation once, after all processing and analysis.
     if format.floating {
         for word in processed {
             *word = f32::from_bits(*word as u32).clamp(-1.0, 1.0).to_bits() as i32;
+        }
+    } else {
+        let shift = 32 - format.depth;
+        let scale = f64::from(1u32 << (format.depth - 1));
+        for word in processed {
+            let sample = f64::from(f32::from_bits(*word as u32));
+            let quantized = (sample * scale)
+                .round_ties_even()
+                .clamp(-scale, scale - 1.0) as i32;
+            *word = quantized << shift;
         }
     }
 }
@@ -787,6 +963,200 @@ mod tests {
     fn loudness_definition() -> PluginDefinition {
         let module = wat::parse_str(include_str!("../../plugins/loudness.wat")).unwrap();
         PluginDefinition::from_bytes(&module, "loudness").unwrap()
+    }
+
+    fn tube_stage_definition() -> PluginDefinition {
+        let module = wat::parse_str(include_str!("../../plugins/tube-stage.wat")).unwrap();
+        PluginDefinition::from_bytes(&module, "tube-stage").unwrap()
+    }
+
+    #[test]
+    fn tube_stage_exposes_preset_curves_and_measures_the_driven_range() {
+        let definition = tube_stage_definition();
+        let curves = definition.view.transfer_curves.as_ref().unwrap();
+        assert_eq!(curves.len(), 8);
+        for curve in curves.iter() {
+            assert_eq!(curve[128], [0.0, 0.0]);
+            assert_eq!([curve[0][0], curve[256][0]], [-12.0, 12.0]);
+        }
+        assert_ne!(curves[0], curves[3]);
+
+        let mut plugin = definition.instantiate().unwrap();
+        let format = Format {
+            rate: 48_000,
+            channels: 1,
+            depth: 32,
+            floating: true,
+            ..PCM
+        };
+        let signal: Vec<_> = (0..BLOCK_FRAMES)
+            .map(|frame| {
+                let phase = frame as f32 * std::f32::consts::TAU / 64.0;
+                (0.5 * phase.sin()).to_bits() as i32
+            })
+            .collect();
+        let mut output = Vec::new();
+        for (drive, expected) in [(0.0, 0.5), (6.0, 0.5 * 10_f32.powf(6.0 / 20.0))] {
+            plugin.set_param(1, drive).unwrap();
+            plugin.reset().unwrap();
+            assert!(plugin.view.transfer_range.is_none());
+            output.clear();
+            plugin.run(&signal, format, &mut output).unwrap();
+            let [low, high] = plugin.view.transfer_range.unwrap();
+            assert!((low + expected).abs() < 0.002, "minimum = {low}");
+            assert!((high - expected).abs() < 0.002, "maximum = {high}");
+        }
+        plugin.set_param(3, 1.0).unwrap();
+        for _ in 0..2 {
+            output.clear();
+            plugin.run(&signal, format, &mut output).unwrap();
+        }
+        assert!(plugin.view.transfer_range.is_none());
+    }
+
+    #[test]
+    fn tube_stage_generates_distinct_harmonics_and_scales_them_with_drive() {
+        let definition = tube_stage_definition();
+        assert_eq!(definition.view.controls[0].choices.len(), 8);
+        assert_eq!(definition.view.controls[0].value, 3.0);
+        let format = Format {
+            rate: 48_000,
+            channels: 1,
+            depth: 32,
+            floating: true,
+            ..PCM
+        };
+        let phase = |i| std::f64::consts::TAU * i as f64 / 64.0;
+        let mut spectra = Vec::new();
+        for tube in 0..8 {
+            let mut plugin = definition.instantiate().unwrap();
+            plugin.set_param(0, tube as f32).unwrap();
+            plugin.set_param(2, -6.0).unwrap();
+            let mut levels = Vec::new();
+            for (amplitude, drive) in [(1.0, 0.0), (0.5, 0.0), (1.0, -12.0), (1.0, -36.0)] {
+                plugin.set_param(1, drive).unwrap();
+                plugin.reset().unwrap();
+                let samples: Vec<_> = (0..BLOCK_FRAMES)
+                    .map(|i| ((phase(i).sin() * amplitude) as f32).to_bits() as i32)
+                    .collect();
+                let mut output = Vec::new();
+                for _ in 0..24 {
+                    output.clear();
+                    plugin.run(&samples, format, &mut output).unwrap();
+                }
+                let harmonic = |order: f64| {
+                    let (sin, cos) =
+                        output
+                            .iter()
+                            .enumerate()
+                            .fold((0.0, 0.0), |(s, c), (i, &word)| {
+                                let sample = f32::from_bits(word as u32) as f64;
+                                let angle = phase(i) * order;
+                                (s + sample * angle.sin(), c + sample * angle.cos())
+                            });
+                    sin.hypot(cos)
+                };
+                let fundamental = harmonic(1.0);
+                assert!(fundamental > 20.0);
+                if drive == -36.0 {
+                    let output_db = 20.0 * (2.0 * fundamental / BLOCK_FRAMES as f64).log10();
+                    assert!(
+                        (output_db + 6.0).abs() < 0.05,
+                        "tube {tube}: {output_db} dB"
+                    );
+                }
+                levels.push(
+                    [2.0, 3.0, 5.0]
+                        .map(|order| 20.0 * (harmonic(order) / fundamental).max(1e-10).log10()),
+                );
+            }
+            if tube == 3 {
+                for (observed, expected) in levels.iter().zip([[-26.0, -38.0], [-32.0, -50.0]]) {
+                    assert!((observed[0] - expected[0]).abs() < 0.5, "{observed:?}");
+                    assert!((observed[1] - expected[1]).abs() < 0.5, "{observed:?}");
+                }
+            }
+            if tube >= 4 {
+                assert!(levels[0][0] < -100.0, "matched push-pull stage {tube}");
+            }
+            let harmonic = usize::from(tube >= 4);
+            assert!(
+                levels[2][harmonic] - levels[3][harmonic] > 22.0,
+                "low Drive should substantially reduce harmonics for tube {tube}: {levels:?}"
+            );
+            assert!(
+                levels[0][1] > -60.0,
+                "missing third harmonic for tube {tube}"
+            );
+            assert!(
+                spectra.iter().all(|other: &[f64; 3]| {
+                    other
+                        .iter()
+                        .zip(levels[0])
+                        .any(|(a, b)| (a - b).abs() > 0.5)
+                }),
+                "duplicate response for tube {tube}"
+            );
+            spectra.push(levels[0]);
+        }
+    }
+
+    #[test]
+    fn tube_stage_handles_live_changes_within_fuel_and_bypasses_exactly() {
+        let definition = tube_stage_definition();
+        let mut plugin = definition.instantiate().unwrap();
+        let format = Format {
+            channels: 32,
+            rate: 48_000,
+            ..PCM
+        };
+        let input: Vec<_> = (0..BLOCK_FRAMES)
+            .flat_map(|frame| {
+                let sample = ((frame as f64 * 0.25).sin() * 2_147_483_392.0) as i32 & !255;
+                std::iter::once(sample).chain(std::iter::repeat_n(0, 31))
+            })
+            .collect();
+        let mut output = Vec::new();
+        plugin.run(&input, format, &mut output).unwrap();
+        assert_ne!(input, output);
+
+        plugin.set_param(0, 7.0).unwrap();
+        plugin.set_param(1, 18.0).unwrap();
+        plugin.set_param(2, 6.0).unwrap();
+        output.clear();
+        plugin.run(&input, format, &mut output).unwrap();
+        assert!(
+            output
+                .as_chunks::<32>()
+                .0
+                .iter()
+                .all(|frame| frame[1..].iter().all(|&word| word == 0))
+        );
+        assert!(output.iter().all(|word| word & 255 == 0));
+
+        plugin.set_param(3, 1.0).unwrap();
+        output.clear();
+        plugin.run(&input, format, &mut output).unwrap();
+        assert_ne!(output, input);
+        output.clear();
+        plugin.run(&input, format, &mut output).unwrap();
+        assert_eq!(&output[447 * 32..], &input[447 * 32..]);
+        plugin.reset().unwrap();
+        output.clear();
+        plugin.run(&input, format, &mut output).unwrap();
+        assert_eq!(output, input);
+
+        plugin.set_param(3, 0.0).unwrap();
+        plugin.reset().unwrap();
+        output.clear();
+        plugin.run(&input, format, &mut output).unwrap();
+        let mut reference = definition.instantiate().unwrap();
+        reference.set_param(0, 7.0).unwrap();
+        reference.set_param(1, 18.0).unwrap();
+        reference.set_param(2, 6.0).unwrap();
+        let mut expected = Vec::new();
+        reference.run(&input, format, &mut expected).unwrap();
+        assert_eq!(output, expected);
     }
 
     #[test]
@@ -1200,6 +1570,76 @@ mod tests {
     }
 
     #[test]
+    fn integer_dsp_chain_preserves_headroom_and_quantizes_only_the_final_output() {
+        let gain = |factor: f32| {
+            let bytes = wat::parse_str(format!(
+                r#"(module
+                    (memory (export "memory") 1)
+                    (func (export "abi_version") (result i32) (i32.const 1))
+                    (func (export "plugin_kind") (result i32) (i32.const 1))
+                    (func (export "buffer_ptr") (result i32) (i32.const 0))
+                    (func (export "process")
+                        (param $ptr i32) (param $frames i32) (param $channels i32)
+                        (param $rate i32) (param $depth i32) (param $kind i32) (result i32)
+                      (local $end i32)
+                      (if (i32.or (i32.ne (local.get $kind) (i32.const 1))
+                                  (i32.ne (local.get $depth) (i32.const 32)))
+                        (then (return (i32.const 1))))
+                      (local.set $end (i32.add (local.get $ptr)
+                        (i32.mul (i32.const 4) (i32.mul (local.get $frames) (local.get $channels)))))
+                      (loop $sample
+                        (f32.store (local.get $ptr)
+                          (f32.mul (f32.load (local.get $ptr)) (f32.const {factor})))
+                        (local.set $ptr (i32.add (local.get $ptr) (i32.const 4)))
+                        (br_if $sample (i32.lt_u (local.get $ptr) (local.get $end))))
+                      (i32.const 0)))"#
+            ))
+            .unwrap();
+            PluginDefinition::from_bytes(&bytes, "gain")
+                .unwrap()
+                .instantiate()
+                .unwrap()
+        };
+        let meter = true_peak_definition();
+        let mut output = Vec::new();
+        let mut stage = Vec::new();
+        for depth in [8, 16, 20, 24, 32] {
+            let format = Format {
+                rate: 192_000,
+                depth,
+                ..PCM
+            };
+            let shift = 32 - depth;
+            let lsb = 1 << shift;
+            let input = [0x6000_0000, -0x6000_0000, lsb, -3 * lsb];
+            let mut chain = [gain(2.0), meter.instantiate().unwrap(), gain(0.5)];
+
+            process_chain(&mut chain, &input, format, &mut output, &mut stage);
+            assert_eq!(output, input);
+            let measured = chain[1].view.meters[0].value.unwrap();
+            assert!((measured - 20.0 * 1.5_f32.log10()).abs() < 0.001);
+
+            // Halving a one-LSB signal before doubling must also recover it.
+            chain.swap(0, 2);
+            process_chain(&mut chain, &input, format, &mut output, &mut stage);
+            assert_eq!(output, input);
+
+            process_chain(&mut chain[..1], &input, format, &mut output, &mut stage);
+            assert_eq!(output, [0x3000_0000, -0x3000_0000, 0, -2 * lsb]);
+
+            process_chain(&mut chain[2..], &input, format, &mut output, &mut stage);
+            assert_eq!(
+                output,
+                [i32::MAX & (-1 << shift), i32::MIN, 2 * lsb, -6 * lsb]
+            );
+
+            process_chain(&mut chain[1..2], &input, format, &mut output, &mut stage);
+            assert!(output.is_empty());
+            assert_eq!(chain[1].view.meters[4].value, Some(measured));
+        }
+    }
+
+    #[test]
     fn vectorscope_measures_stereo_and_mono_without_processing_pcm() {
         let definition = PluginDefinition::from_bytes(
             &wat::parse_str(include_str!("../../plugins/vectorscope.wat")).unwrap(),
@@ -1495,7 +1935,14 @@ mod tests {
             .instantiate()
             .unwrap();
         let mut output = Vec::new();
-        assert!(plugin.run(&[0, 0], PCM, &mut output).is_err());
+        process_chain(
+            std::slice::from_mut(&mut plugin),
+            &[i32::MAX, -123_456_789],
+            Format { depth: 32, ..PCM },
+            &mut output,
+            &mut Vec::new(),
+        );
+        assert!(plugin.view.error.is_some());
         assert!(output.is_empty());
     }
 }

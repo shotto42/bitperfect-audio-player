@@ -303,6 +303,8 @@ async fn open_plugin_window(
         (960.0, 440.0, 345.0, 315.0)
     } else if plugin.plugin.true_peak {
         (640.0, 545.0, 365.0, 410.0)
+    } else if plugin.plugin.transfer_curve_control.is_some() {
+        (640.0, 570.0, 345.0, 420.0)
     } else {
         (430.0, 290.0, 295.0, 155.0)
     };
@@ -347,6 +349,10 @@ struct PluginWindowState {
     spectrum: Option<SpectrumFrame>,
     #[serde(skip_serializing_if = "Option::is_none")]
     peak_histogram: Option<Vec<[u32; 4]>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transfer_curve: Option<Vec<[f32; 2]>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transfer_range: Option<[f32; 2]>,
 }
 
 #[tauri::command]
@@ -354,6 +360,7 @@ fn plugin_window_state(
     window: WebviewWindow,
     player: State<'_, Player>,
     scope_cursor: Option<ScopeCursor>,
+    curve_preset: Option<usize>,
 ) -> Reply<Option<PluginWindowState>> {
     let Some(active) = player.active_plugin(plugin_window_id(&window)?) else {
         window.close().map_err(|error| error.to_string())?;
@@ -365,11 +372,19 @@ fn plugin_window_state(
         .flatten();
     let spectrum = live.then(|| active.plugin.spectrum_frame()).flatten();
     let peak_histogram = active.plugin.peak_histogram();
+    let transfer_curve = active
+        .plugin
+        .transfer_curve()
+        .filter(|(preset, _)| Some(*preset) != curve_preset)
+        .map(|(_, points)| points.to_vec());
+    let transfer_range = live.then(|| active.plugin.transfer_range()).flatten();
     Ok(Some(PluginWindowState {
         active,
         trace,
         spectrum,
         peak_histogram,
+        transfer_curve,
+        transfer_range,
     }))
 }
 

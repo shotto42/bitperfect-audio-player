@@ -6,6 +6,7 @@ const invoke = window.__TAURI__.core.invoke;
 let update;
 let scopeCursor;
 let displayName;
+let curvePreset;
 let averagingChange = Promise.resolve();
 
 function showError(message) {
@@ -24,7 +25,7 @@ function changeAveraging(frames) {
 async function poll() {
   let delay = 100;
   try {
-    const current = await invoke("plugin_window_state", { scopeCursor });
+    const current = await invoke("plugin_window_state", { scopeCursor, curvePreset });
     if (!current) return;
     const { plugin, stage, playing } = current;
     const name = pluginDisplayName(plugin);
@@ -45,6 +46,7 @@ async function poll() {
       scopeCursor = { generation, end };
     }
     update(plugin, current);
+    if (current.transferCurve) curvePreset = plugin.controls[plugin.transferCurveControl].value;
     if (plugin.scope && playing && !plugin.error) delay = 30;
     if (plugin.spectrum && playing && !plugin.error) delay = 25;
     text($("plugin-details"), `${pluginCategory(plugin)} · Stage ${stage}`);
