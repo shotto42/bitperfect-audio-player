@@ -31,7 +31,7 @@ sh ./build-linux.sh
 
 On Debian and Ubuntu, the script checks for the system packages and uses `apt` to install any that are missing, including the FUSE library used by AppImage. On other distributions, install the equivalent Tauri and ALSA development packages, Node.js, and npm first. A first build may need network access for missing tools and dependencies. Rebuilds reuse a compatible Rust toolchain, the installed Tauri CLI when its version matches the npm lockfile, and cached Cargo dependencies. [Linux build script](build-linux.sh) · [Tauri AppImage guide](https://v2.tauri.app/distribute/appimage/)
 
-If the script cannot run `apt-get`, open a terminal with administrator access and install the [Linux development packages](#run-from-source), plus `curl`, `file`, `nodejs`, `npm`, and the FUSE 2 package (`libfuse2t64` or `libfuse2`, depending on your release). Then rerun the build script.
+If the script cannot run `apt-get`, open a terminal with administrator access and install the [Linux development packages](#linux-from-source), plus `curl`, `file`, `nodejs`, `npm`, and the FUSE 2 package (`libfuse2t64` or `libfuse2`, depending on your release). Then rerun the build script.
 
 The script compiles missing or outdated `.wasm` modules into `plugins/` beside `Bitstream.AppImage`. After launching Bitstream, open **Plugins** to see the six supplied plugins under **Available plugins**. Keep the `plugins/` folder beside the AppImage when moving or sharing the portable build.
 
@@ -79,24 +79,48 @@ The script checks those prerequisites, installs the locked npm dependencies when
 
 ## Run from source
 
-Install Node.js with npm and Rust 1.94 or newer for development and Tauri packaging. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
+Install Node.js with npm and Rust 1.94 or newer on your platform. Run the development and build commands from the repository root. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
 
-| Platform | System prerequisites | `npm run build` produces |
-|---|---|---|
-| Windows 11 | Visual Studio C++ Build Tools, Windows SDK, Microsoft Edge WebView2 | NSIS installer |
-| Debian or Ubuntu | Tauri and ALSA development packages listed below | Debian package |
-| macOS | Apple Command Line Tools (`xcode-select --install`) | macOS app bundle |
+On any platform, `npm run build -- --no-bundle` builds just the executable under `src-tauri/target/release/`. To use the example plugins, compile them and put the modules in the folder shown under **Available plugins**. [Compile the plugin examples](docs/PLUGIN.md#start-with-an-example)
+
+### Windows from source
+
+Install the Visual Studio C++ Build Tools with the Windows SDK, and Microsoft Edge WebView2. Start the development app from PowerShell.
+
+```powershell
+npm ci
+npm run dev
+```
+
+Run `npm run build` to create an NSIS installer.
+
+### Linux from source
+
+Install the Tauri and ALSA development packages. On Debian or Ubuntu, run the command below. On other distributions, install the equivalent packages.
 
 ```sh
 sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev
 ```
+
+Start the development app.
 
 ```sh
 npm ci
 npm run dev
 ```
 
-Use `npm run build -- --no-bundle` to build just the executable under `src-tauri/target/release/`. To use the examples with a development or packaged build, compile them and put the modules in the folder shown under **Available plugins**. [Compile the plugin examples](docs/PLUGIN.md#start-with-an-example)
+Run `npm run build` to create a Debian package.
+
+### macOS from source
+
+Install the Apple Command Line Tools, Node.js with npm, and Rust with Cargo using the setup commands above. [Apple silicon prerequisites](#macos)
+
+```sh
+npm ci
+npm run dev
+```
+
+Run `npm run build` to create a macOS app bundle.
 
 ### Reclaim build space
 
