@@ -2,6 +2,7 @@
 name = "bitstream-player"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.94"
 license = "GPL-3.0-only"
 description = "A desktop player for direct PCM and DSD audio"
 

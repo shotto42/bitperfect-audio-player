@@ -12,7 +12,7 @@ cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin
 
 The compiler writes a `.wasm` file beside each `.wat` input. Use the same command with the path to your own WAT file. Other toolchains can emit the same freestanding WebAssembly module if they produce the required exports and memory layout.
 
-The **Plugins** view shows the folder Bitstream watches. For a build launched from the checkout, the example output under `plugins/` is normally discovered automatically. For other builds, copy the `.wasm` file to the displayed folder. Bitstream can discover files while it is running. Replacing a file updates the available definition for future activations. Remove and reactivate an existing chain entry to test the replacement.
+The **Plugins** view shows the folder Bitstream watches. `Bitstream.exe` launched from the project root finds compiled examples in the checkout's `plugins/` directory. The Linux AppImage normally watches a `plugins` directory in per-user app data. Copy the `.wasm` files to the displayed folder when it differs from the compiler output directory. Bitstream discovers files while it is running. Replacing a file updates the available definition for future activations. Remove and reactivate an existing chain entry to test the replacement. [Portable builds](../README.md#build-a-portable-copy)
 
 ## Module and exports
 

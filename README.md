@@ -2,9 +2,33 @@
 
 Bitstream is a GPLv3-licensed desktop audio player for Windows 11 and Linux. It plays local PCM and DSD files, supports direct output through WASAPI, ASIO on 64-bit Windows, and ALSA on Linux, and can process PCM through a chain of WebAssembly plugins.
 
+## Build a portable copy
+
+Run the build script for your OS after cloning or pulling the repository. The scripts reuse `src-tauri/target` and place the finished app in the repository root. The first run may download build dependencies and ask you to approve their installation.
+
+### Windows 11
+
+Double-click `build-windows.cmd` or run `.\build-windows.cmd` from the repository root. The script uses the Rust toolchain in `.tooling/` if present and checks for Rust, Visual Studio C++ Build Tools, the Windows SDK, and WebView2. It uses WinGet to install missing prerequisites. If WinGet is unavailable, install or update **App Installer** from the Microsoft Store. [Windows build script](build-windows.cmd) · [Tauri Windows prerequisites](https://v2.tauri.app/start/prerequisites/#windows)
+
+Open `Bitstream.exe` in the repository root. It uses the system WebView2 runtime.
+
+### Linux
+
+Run `sh ./build-linux.sh` from the repository root, then run `./Bitstream.AppImage`. On Debian and Ubuntu, the script uses `apt` for missing system packages, including the FUSE library used by AppImage. On other distributions, install the equivalent Tauri and ALSA development packages, Node.js, and npm first. The script sets up stable Rust with rustup when needed and installs the pinned npm dependencies. [Linux build script](build-linux.sh) · [Tauri AppImage guide](https://v2.tauri.app/distribute/appimage/)
+
+When sharing an AppImage, build on the oldest Linux distribution you intend to support. The build host's system libraries affect compatibility with older systems. [AppImage compatibility](https://v2.tauri.app/distribute/appimage/#limitations)
+
+### Linux builds under WSL
+
+Keep the Linux checkout inside Ubuntu's filesystem so npm and Cargo have their own Linux build directories. Run the same Linux build script there. To launch the AppImage without a FUSE mount, run `APPIMAGE_EXTRACT_AND_RUN=1 ./Bitstream.AppImage`. Ubuntu 26.04 under WSL2 has been used to verify building, packaging, and WSLg startup. Use a native Linux system for physical DAC and direct ALSA playback tests. [WSL file storage](https://learn.microsoft.com/en-us/windows/wsl/filesystems)
+
+### macOS
+
+A macOS build requires a Core Audio playback backend and native testing on a Mac. The intended portable artifact for that port is a Finder-launchable `Bitstream.app`. [Current audio backends](src-tauri/src/output/mod.rs) · [Tauri app bundles](https://v2.tauri.app/distribute/macos-application-bundle/)
+
 ## Run from source
 
-Install Node.js, npm, and current stable Rust. On Windows, install the Visual Studio C++ build tools, Windows SDK, and Microsoft Edge WebView2 runtime. On Debian or Ubuntu, install the Tauri and ALSA development packages. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
+Install Node.js, npm, and Rust 1.94 or newer. On Windows, install the Visual Studio C++ Build Tools, Windows SDK, and Microsoft Edge WebView2 runtime. On Debian or Ubuntu, install the Tauri and ALSA development packages. [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
 
 ```sh
 sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev
@@ -15,20 +39,13 @@ npm ci
 npm run dev
 ```
 
-Use `npm run build` on Windows for an NSIS installer or on Linux for a Debian package. Use `npm run build -- --no-bundle` to build the executable only. The project includes npm and Cargo lockfiles.
-
-### Launch a local build
-
-The launchers use the executable under `src-tauri/target/release/`.
-
-- **Windows** — Run `.\start-windows-aac.cmd` to build and launch the release executable. The launcher uses the Rust toolchain under `.tooling/` if it is present. Use `.\start-windows.ps1` to launch an existing release build or add `-CreateShortcut` to create `Bitstream.lnk`.
-- **Linux** — Build the release executable with `npm run build -- --no-bundle`, then run `sh ./start-linux.sh`. Add `--create-shortcut` to generate `Bitstream.desktop` with the Bitstream icon. Some file managers ask you to allow launching the desktop entry.
-
-The shortcuts use absolute paths. Generate them again if you move the checkout.
+Use `npm run build` on Windows for an NSIS installer or on Linux for a Debian package. Use `npm run build -- --no-bundle` to build the executable under `src-tauri/target/release/`. The project includes npm and Cargo lockfiles.
 
 ### Reclaim build space
 
-With Bitstream closed and builds stopped, run `cargo clean --manifest-path src-tauri/Cargo.toml` from the project root to clear Cargo build output, including the local executable and installer. To keep those outputs in the default Windows build layout, remove only `src-tauri/target/debug/build`, `src-tauri/target/debug/incremental`, and `src-tauri/target/release/build`. Cargo recreates these folders on later builds. Keep `.tooling/` if you use the local Rust toolchain or want to keep generated test fixtures.
+Reuse `src-tauri/target` for builds and tests in each checkout. Creating separate target directories duplicates compiled dependencies. With builds stopped, use `cargo clean --manifest-path src-tauri/Cargo.toml --profile dev` to reclaim debug build and test output. Run it without `--profile dev` to clear the whole Cargo target directory, including bundled installers and AppImages there.
+
+The portable copies in the repository root are separate from the Cargo target directory. Remove those copies directly to reclaim their space. Keep `.tooling/` if you use its local Rust toolchain or test fixtures. Old target directories created with `--target-dir` can be cleaned separately by passing their path to `cargo clean --target-dir`.
 
 ## Play music
 
@@ -82,7 +99,7 @@ Bitstream also uses `anyhow` for error handling, `serde` and `serde_json` for se
 
 ## Plugins
 
-Select **Plugins** to see available plugins and the path Bitstream watches. Place compatible `.wasm` files in that folder. The list picks up changes while Bitstream is running. Local builds use the project's `plugins/` folder. A `plugins` folder next to the executable takes precedence. Installed builds otherwise use the `plugins` folder in Bitstream's per-user app data.
+Select **Plugins** to see available plugins and the path Bitstream watches. Place compatible `.wasm` files in that folder. The list picks up changes while Bitstream is running. A `plugins` folder next to the executable takes precedence. This includes the checkout's `plugins/` folder when you launch `Bitstream.exe` from the project root. Other local executable builds use the checkout's `plugins/` folder when Bitstream finds the project. AppImage builds normally use the `plugins` folder in Bitstream's per-user app data.
 
 Drag an available plugin to any position in the active chain, or use its **+** button to activate it at the end. Drag active entries to reorder them or use their **×** buttons to remove them. With an active entry focused, Alt+Up and Alt+Down also move it. Replacing or removing a file refreshes the available list while existing active instances continue processing.
 
@@ -90,7 +107,7 @@ PCM flows through up to eight active instances from top to bottom, including DSD
 
 With an active DSP stage, every plugin in the chain receives 32-bit floating-point PCM. A peak above 0 dBFS can pass to the next stage, where you can bring it back within range before output. Bitstream requantizes integer sources to their original bit depth after the last stage. Peaks still above full scale then clip at output. Analyzer-only chains keep the original PCM words.
 
-Compile the supplied True Peak Meter, Variable Loudness, Vectorscope, FFT, Tube Stage, and Gain Control sources into loadable `.wasm` modules in the checkout's `plugins/` folder. For an installed copy, place the compiled modules in the folder shown under **Available plugins**.
+Compile the supplied True Peak Meter, Variable Loudness, Vectorscope, FFT, Tube Stage, and Gain Control sources into loadable `.wasm` modules in the checkout's `plugins/` folder. Copy them to the folder shown under **Available plugins** if the app watches a different path.
 
 ```sh
 cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin -- plugins/true-peak.wat plugins/loudness.wat plugins/vectorscope.wat plugins/fft.wat plugins/tube-stage.wat plugins/gain-control.wat

@@ -7,6 +7,10 @@ node_modules/
 /src-tauri/target/
 /src-tauri/gen/
 /plugins/*.wasm
+/Bitstream.exe
+/Bitstream.AppImage
+/.Bitstream.exe.*
+/.Bitstream.AppImage.*
 __pycache__/
 
 # Local settings, logs, and shortcuts
