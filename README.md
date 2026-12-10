@@ -43,14 +43,39 @@ Keep the Linux checkout inside Ubuntu's filesystem so npm and Cargo have their o
 
 ### macOS
 
-Install the Apple Command Line Tools (`xcode-select --install`), Node.js with npm, and Rust 1.94 or newer. Build and open the app from the repository root.
+On an Apple silicon Mac, install the Apple Command Line Tools and wait for the installation dialog to finish. [Apple Command Line Tools](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools/)
+
+```sh
+xcode-select --install
+```
+
+If Homebrew is missing, install it with the official installer. [Homebrew installation](https://brew.sh/)
+
+```sh
+/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+```
+
+Load Homebrew in the current terminal and install Node.js with npm and Rust with Cargo. [Node.js formula](https://formulae.brew.sh/formula/node) · [Rust formula](https://formulae.brew.sh/formula/rust)
+
+```sh
+eval "$(/opt/homebrew/bin/brew shellenv)"
+brew install node rust
+node --version
+npm --version
+rustc --version
+cargo --version
+```
+
+Bitstream requires Rust 1.94 or newer. If you already manage Rust with Rustup, use `rustup update stable` to update that toolchain.
+
+Build and open the app from the repository root.
 
 ```sh
 sh ./build-macos.sh
 open ./Bitstream.app
 ```
 
-The script checks those prerequisites, installs the locked npm dependencies when needed, fetches Cargo dependencies, compiles the supplied plugins, and builds `Bitstream.app` for the native Rust target on Apple silicon or Intel. Keep `plugins/` beside the bundle if you move it. Open **Plugins** to check discovery. The bundle is ad hoc signed for local use by default. Developer ID signing and notarization are separate distribution steps. [macOS build script](build-macos.sh) · [Tauri macOS signing](https://v2.tauri.app/distribute/sign/macos/)
+The script checks those prerequisites, installs the locked npm dependencies when needed, fetches Cargo dependencies, compiles the supplied plugins, and builds `Bitstream.app` for Apple silicon. Keep `plugins/` beside the bundle if you move it. Open **Plugins** to check discovery. The bundle is ad hoc signed for local use by default. Developer ID signing and notarization are separate distribution steps. [macOS build script](build-macos.sh) · [Tauri macOS signing](https://v2.tauri.app/distribute/sign/macos/)
 
 ## Run from source
 
