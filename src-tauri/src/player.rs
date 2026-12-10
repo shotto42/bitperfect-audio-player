@@ -15,7 +15,7 @@ use crate::{
     dsd::{self, DsdFile, Mode as DsdMode, PcmRate},
     media::{Block, Format, Source},
     output::{self, DsdRoute, Output, PcmBackend, Route, StreamKind},
-    plugin::{BLOCK_FRAMES, Plugin, PluginDefinition, PluginView, process_chain},
+    plugin::{BLOCK_FRAMES, Plugin, PluginDefinition, PluginView, SpectrumFormat, process_chain},
     plugin_catalog::{PluginCatalog, PluginCatalogWatcher},
 };
 
@@ -46,6 +46,8 @@ pub struct Snapshot {
     status: Status,
     position: f64,
     route: Option<Route>,
+    #[serde(skip)]
+    spectrum_format: Option<SpectrumFormat>,
     effect_active: bool,
     error: Option<String>,
     plugin_directory: Option<String>,
@@ -61,6 +63,8 @@ pub struct ActivePluginView {
     pub plugin: PluginView,
     stage: usize,
     pub playing: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spectrum_format: Option<SpectrumFormat>,
 }
 
 #[derive(Deserialize)]
@@ -114,6 +118,10 @@ pub enum Message {
     SpectrumAveraging {
         id: u32,
         frames: usize,
+    },
+    SpectrumPeakHold {
+        id: u32,
+        capture: Option<String>,
     },
 }
 
@@ -173,6 +181,7 @@ impl Player {
             plugin: plugin.clone(),
             stage: index + 1,
             playing: snapshot.status == Status::Playing && !snapshot.bypasses_plugins(),
+            spectrum_format: snapshot.spectrum_format.filter(|_| plugin.spectrum),
         })
     }
 
@@ -295,6 +304,7 @@ impl Worker {
             } => {
                 self.active = None;
                 self.state.request_id = request_id;
+                self.state.spectrum_format = None;
                 self.track = Some(Selected {
                     path,
                     device,
@@ -320,6 +330,7 @@ impl Worker {
                         self.state.position = 0.0;
                         self.state.status = Status::Idle;
                         self.state.route = None;
+                        self.state.spectrum_format = None;
                         self.state.error = None;
                     }
                     Control::Seek { seconds } => {
@@ -440,6 +451,13 @@ impl Worker {
             Message::SpectrumAveraging { id, frames } => {
                 if let Some(plugin) = self.plugins.iter_mut().find(|plugin| plugin.view.id == id)
                     && let Err(error) = plugin.set_spectrum_averaging(frames)
+                {
+                    self.notice(error);
+                }
+            }
+            Message::SpectrumPeakHold { id, capture } => {
+                if let Some(plugin) = self.plugins.iter_mut().find(|plugin| plugin.view.id == id)
+                    && let Err(error) = plugin.set_spectrum_peak_hold(capture)
                 {
                     self.notice(error);
                 }
@@ -565,6 +583,7 @@ impl Worker {
             }
         }
         self.state.route = Some(active.output.route.clone());
+        self.state.spectrum_format = (!bypass).then(|| active.format.into());
         self.state.status = Status::Playing;
         self.active = Some(active);
         Ok(())

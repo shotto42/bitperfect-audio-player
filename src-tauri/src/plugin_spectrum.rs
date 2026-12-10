@@ -25,20 +25,109 @@ const UPDATE_INTERVAL: Duration = Duration::from_millis(50);
 const PCM_BUFFERS: usize = 16;
 const STOPPED: u64 = u64::MAX;
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpectrumFormat {
+    pub(super) sample_rate: u32,
+    pub(super) bit_depth: Option<u32>,
+}
+
+impl From<Format> for SpectrumFormat {
+    fn from(format: Format) -> Self {
+        Self {
+            sample_rate: format.rate,
+            bit_depth: (!format.floating).then_some(format.depth),
+        }
+    }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpectrumFrame {
-    pub(super) sample_rate: u32,
-    pub(super) bit_depth: Option<u32>,
+    #[serde(flatten)]
+    pub(super) format: SpectrumFormat,
     pub(super) bin_count: usize,
     pub(super) bins: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) channel_bins: Option<String>,
 }
 
+impl SpectrumFrame {
+    fn encode(format: SpectrumFormat, bin_count: usize, bytes: &[u8]) -> Arc<Self> {
+        let (bins, channels) = bytes.split_at(bin_count * size_of::<f32>());
+        Arc::new(Self {
+            format,
+            bin_count,
+            bins: STANDARD.encode(bins),
+            channel_bins: (!channels.is_empty()).then(|| STANDARD.encode(channels)),
+        })
+    }
+}
+
 struct SpectrumSamples {
     bin_count: usize,
     amplitudes: Vec<f32>,
+}
+
+pub(super) type SpectrumPeaks = Arc<Mutex<Option<(String, Arc<SpectrumFrame>)>>>;
+
+#[derive(Default)]
+struct SpectrumPeakHold {
+    capture: Option<String>,
+    maxima: Vec<f32>,
+    frame: Option<Arc<SpectrumFrame>>,
+}
+
+impl SpectrumPeakHold {
+    fn set_capture(&mut self, capture: Option<String>, peaks: &SpectrumPeaks) {
+        if self.capture != capture {
+            *self = Self {
+                capture,
+                ..Self::default()
+            };
+            *peaks.lock().expect("spectrum peaks mutex") = None;
+        }
+    }
+
+    fn observe(
+        &mut self,
+        format: SpectrumFormat,
+        spectrum: &SpectrumSamples,
+        peaks: &SpectrumPeaks,
+    ) {
+        let Some(capture) = &self.capture else {
+            return;
+        };
+        let new_grid = self.frame.as_ref().is_none_or(|frame| {
+            frame.format.sample_rate != format.sample_rate || frame.bin_count != spectrum.bin_count
+        });
+        if new_grid {
+            self.maxima.clear();
+            self.maxima.resize(spectrum.amplitudes.len(), 0.0);
+        }
+        let mut changed = new_grid
+            || self
+                .frame
+                .as_ref()
+                .is_some_and(|frame| frame.format != format);
+        for (maximum, &amplitude) in self.maxima.iter_mut().zip(&spectrum.amplitudes) {
+            let amplitude = valid_amplitude(amplitude);
+            if amplitude > *maximum {
+                *maximum = amplitude;
+                changed = true;
+            }
+        }
+        if changed {
+            let bytes: Vec<_> = self
+                .maxima
+                .iter()
+                .flat_map(|value| value.to_le_bytes())
+                .collect();
+            let frame = SpectrumFrame::encode(format, spectrum.bin_count, &bytes);
+            *peaks.lock().expect("spectrum peaks mutex") = Some((capture.clone(), frame.clone()));
+            self.frame = Some(frame);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -48,9 +137,9 @@ struct SpectrumAverage {
     sums: Vec<f64>,
 }
 
-fn average_amplitude(value: f32) -> f64 {
+fn valid_amplitude(value: f32) -> f32 {
     if value.is_finite() {
-        f64::from(value.max(0.0))
+        value.max(0.0)
     } else {
         0.0
     }
@@ -71,7 +160,7 @@ impl SpectrumAverage {
             self.sums.resize(latest.amplitudes.len(), 0.0);
             for frame in self.history.iter().rev().take(window) {
                 for (sum, &amplitude) in self.sums.iter_mut().zip(&frame.amplitudes) {
-                    *sum += average_amplitude(amplitude);
+                    *sum += f64::from(valid_amplitude(amplitude));
                 }
             }
         }
@@ -90,11 +179,11 @@ impl SpectrumAverage {
             if self.history.len() >= self.window {
                 let expired = &self.history[self.history.len() - self.window];
                 for (sum, &amplitude) in self.sums.iter_mut().zip(&expired.amplitudes) {
-                    *sum -= average_amplitude(amplitude);
+                    *sum -= f64::from(valid_amplitude(amplitude));
                 }
             }
             for (sum, &amplitude) in self.sums.iter_mut().zip(&frame.amplitudes) {
-                *sum += average_amplitude(amplitude);
+                *sum += f64::from(valid_amplitude(amplitude));
             }
         }
         if self.history.len() == MAX_AVERAGING {
@@ -118,14 +207,11 @@ impl SpectrumAverage {
                 .flat_map(|value| value.to_le_bytes())
                 .collect()
         };
-        let (bins, channels) = bytes.split_at(latest.bin_count * size_of::<f32>());
-        Some(Arc::new(SpectrumFrame {
-            sample_rate: format.rate,
-            bit_depth: (!format.floating).then_some(format.depth),
-            bin_count: latest.bin_count,
-            bins: STANDARD.encode(bins),
-            channel_bins: (!channels.is_empty()).then(|| STANDARD.encode(channels)),
-        }))
+        Some(SpectrumFrame::encode(
+            format.into(),
+            latest.bin_count,
+            &bytes,
+        ))
     }
 }
 
@@ -241,6 +327,7 @@ enum Work {
     Pcm(Position, Vec<i32>),
     Param(usize, f32),
     Averaging(usize),
+    PeakHold(Option<String>),
     Reset,
 }
 
@@ -254,6 +341,7 @@ struct Update {
 struct Shared {
     generation: AtomicU64,
     latest: Mutex<Option<Result<Update>>>,
+    peaks: SpectrumPeaks,
 }
 
 pub(super) struct SpectrumWorker {
@@ -332,6 +420,16 @@ impl SpectrumWorker {
             .context("Spectrum analyzer stopped")
     }
 
+    pub(super) fn set_peak_hold(&self, capture: Option<String>) -> Result<()> {
+        self.work
+            .send(Work::PeakHold(capture))
+            .context("Spectrum analyzer stopped")
+    }
+
+    pub(super) fn peaks(&self) -> SpectrumPeaks {
+        self.shared.peaks.clone()
+    }
+
     pub(super) fn publish(&self, view: &mut PluginView) -> Result<()> {
         // A window can keep its previous frame while a newer one is published.
         let update = self
@@ -371,6 +469,7 @@ fn analyze(
     let mut next_update = Instant::now() + UPDATE_INTERVAL;
     let mut output = Vec::new();
     let mut average = SpectrumAverage::default();
+    let mut peak_hold = SpectrumPeakHold::default();
     loop {
         if shared.generation.load(Ordering::Relaxed) == STOPPED {
             return Ok(());
@@ -392,6 +491,7 @@ fn analyze(
                         .as_ref()
                         .expect("spectrum exports validated");
                     if let Some(frame) = spectrum.read(&mut instance.store, instance.memory)? {
+                        peak_hold.observe(position.format.source.into(), &frame, &shared.peaks);
                         average.push(frame);
                         view.spectrum_data = average.frame(position.format.source);
                     }
@@ -433,6 +533,7 @@ fn analyze(
                     publish(&view, position, shared);
                 }
             }
+            Work::PeakHold(capture) => peak_hold.set_capture(capture, &shared.peaks),
             Work::Reset => {
                 instance.reset()?;
                 average.clear();
@@ -537,6 +638,53 @@ mod tests {
     }
 
     #[test]
+    fn peak_hold_keeps_independent_bin_maxima_and_clears_on_a_new_capture() {
+        let format = SpectrumFormat {
+            sample_rate: 48_000,
+            bit_depth: Some(24),
+        };
+        let peaks = SpectrumPeaks::default();
+        let mut hold = SpectrumPeakHold::default();
+        let first = SpectrumSamples {
+            bin_count: 2,
+            amplitudes: vec![0.5, 0.1, 0.7, 0.2, 0.3, 0.4],
+        };
+        let next = SpectrumSamples {
+            bin_count: 2,
+            amplitudes: vec![0.2, 0.6, 0.5, 0.8, f32::NAN, 0.0],
+        };
+
+        hold.observe(format, &first, &peaks);
+        assert!(peaks.lock().unwrap().is_none());
+        hold.set_capture(Some("first".into()), &peaks);
+        hold.observe(format, &first, &peaks);
+        hold.observe(format, &next, &peaks);
+        assert_eq!(hold.maxima, [0.5, 0.6, 0.7, 0.8, 0.3, 0.4]);
+        let held = peaks.lock().unwrap().clone().unwrap();
+        hold.observe(format, &first, &peaks);
+        assert!(Arc::ptr_eq(
+            &held.1,
+            &peaks.lock().unwrap().as_ref().unwrap().1
+        ));
+
+        hold.set_capture(None, &peaks);
+        hold.set_capture(Some("second".into()), &peaks);
+        assert!(peaks.lock().unwrap().is_none());
+        hold.observe(format, &next, &peaks);
+        assert_eq!(hold.maxima, [0.2, 0.6, 0.5, 0.8, 0.0, 0.0]);
+
+        hold.observe(
+            SpectrumFormat {
+                sample_rate: 96_000,
+                ..format
+            },
+            &first,
+            &peaks,
+        );
+        assert_eq!(hold.maxima, first.amplitudes);
+    }
+
+    #[test]
     fn stalled_spectrum_worker_drops_pcm_and_ignores_stale_frames() {
         let mut view = PluginDefinition::from_bytes(
             &wat::parse_str(include_str!("../../plugins/fft.wat")).unwrap(),
@@ -582,8 +730,7 @@ mod tests {
         *worker.shared.latest.lock().unwrap() = Some(Ok(Update {
             generation: after_gap.generation,
             spectrum: Some(Arc::new(SpectrumFrame {
-                sample_rate: format.rate,
-                bit_depth: Some(format.depth),
+                format: format.into(),
                 bin_count: SPECTRUM_BINS,
                 bins: String::new(),
                 channel_bins: None,

@@ -275,11 +275,16 @@ body.scope-window { background: #171d1c; }
 }
 .plugin-dialog .scope-screen { min-height: 250px; }
 .spectrum-scale-control { cursor: ew-resize; touch-action: pan-y; user-select: none; }
+.spectrum-marker { pointer-events: none; }
+.spectrum-amplitude-scale { position: absolute; inset: 0 auto 21px 0; cursor: ns-resize; touch-action: none; }
+.spectrum-amplitude-scale:focus-visible { outline: 2px solid var(--scope-accent); outline-offset: -2px; }
 .spectrum-actions { flex: 0 1 338px; max-width: 100%; }
+.spectrum-actions button { white-space: nowrap; }
 .spectrum-averaging {
   display: flex;
   align-items: center;
   flex: 1;
+  min-width: 0;
   gap: 8px;
   color: var(--scope-muted);
   font-size: 12px;

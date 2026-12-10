@@ -23,8 +23,8 @@ pub use scope::{ScopeCursor, ScopeTrace};
 
 #[path = "plugin_spectrum.rs"]
 mod spectrum;
-pub use spectrum::SpectrumFrame;
-use spectrum::{MAX_AVERAGING, Spectrum, SpectrumWorker};
+use spectrum::{MAX_AVERAGING, Spectrum, SpectrumPeaks, SpectrumWorker};
+pub use spectrum::{SpectrumFormat, SpectrumFrame};
 
 pub const BLOCK_FRAMES: usize = 512;
 const MAX_CHANNELS: usize = 32;
@@ -115,8 +115,12 @@ pub struct PluginView {
     spectrum_channels: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     spectrum_averaging: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    spectrum_peak_hold: Option<String>,
     #[serde(skip)]
     spectrum_data: Option<Arc<SpectrumFrame>>,
+    #[serde(skip)]
+    spectrum_peaks: Option<SpectrumPeaks>,
     pub true_peak: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     peak_histogram_bins: Option<usize>,
@@ -156,6 +160,20 @@ impl PluginView {
 
     pub fn spectrum_frame(&self) -> Option<SpectrumFrame> {
         self.spectrum_data.as_deref().cloned()
+    }
+
+    pub fn spectrum_peaks(&self) -> Option<SpectrumFrame> {
+        let capture = self.spectrum_peak_hold.as_ref()?;
+        let frame = {
+            let peaks = self
+                .spectrum_peaks
+                .as_ref()?
+                .lock()
+                .expect("spectrum peaks mutex");
+            let (id, frame) = peaks.as_ref()?;
+            (id == capture).then(|| frame.clone())?
+        };
+        Some((*frame).clone())
     }
 
     pub fn peak_histogram(&self) -> Option<Vec<PeakBin>> {
@@ -427,7 +445,9 @@ impl PluginDefinition {
             spectrum: panel.spectrum,
             spectrum_channels: false,
             spectrum_averaging: panel.spectrum.then_some(0),
+            spectrum_peak_hold: None,
             spectrum_data: None,
+            spectrum_peaks: None,
             true_peak: panel.true_peak,
             peak_histogram_bins: None,
             peak_histogram: None,
@@ -450,7 +470,9 @@ impl PluginDefinition {
         }
         let instance = PluginInstance::instantiate(&self.module, &mut view)?;
         let runtime = if view.spectrum {
-            Runtime::Spectrum(SpectrumWorker::spawn(instance, view.clone())?)
+            let worker = SpectrumWorker::spawn(instance, view.clone())?;
+            view.spectrum_peaks = Some(worker.peaks());
+            Runtime::Spectrum(worker)
         } else {
             Runtime::Inline(Box::new(instance))
         };
@@ -915,6 +937,16 @@ impl Plugin {
         {
             worker.set_averaging(frames)?;
             self.view.spectrum_averaging = Some(frames);
+        }
+        Ok(())
+    }
+
+    pub fn set_spectrum_peak_hold(&mut self, capture: Option<String>) -> Result<()> {
+        if self.view.spectrum && self.view.spectrum_peak_hold != capture {
+            if let Runtime::Spectrum(worker) = &self.runtime {
+                worker.set_peak_hold(capture.clone())?;
+            }
+            self.view.spectrum_peak_hold = capture;
         }
         Ok(())
     }
@@ -2042,8 +2074,8 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(1));
         };
-        assert_eq!(frame.sample_rate, sample_rate);
-        assert_eq!(frame.bit_depth, bit_depth);
+        assert_eq!(frame.format.sample_rate, sample_rate);
+        assert_eq!(frame.format.bit_depth, bit_depth);
         let both = STANDARD.decode(&frame.bins).unwrap();
         let channels = STANDARD
             .decode(frame.channel_bins.as_ref().unwrap())

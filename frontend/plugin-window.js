@@ -9,6 +9,7 @@ let displayName;
 let curvePreset;
 let controlChange = Promise.resolve();
 let averagingChange = Promise.resolve();
+let peakHoldChange = Promise.resolve();
 
 function showError(message) {
   $("plugin-window-error").hidden = !message;
@@ -21,6 +22,10 @@ function changeControl(index, value) {
 
 function changeAveraging(frames) {
   averagingChange = averagingChange.then(() => invoke("set_plugin_window_averaging", { frames })).catch(showError);
+}
+
+function changePeakHold(capture) {
+  peakHoldChange = peakHoldChange.then(() => invoke("set_plugin_window_peak_hold", { capture })).catch(showError);
 }
 
 async function poll() {
@@ -40,7 +45,7 @@ async function poll() {
       document.body.classList.toggle("spectrum-window", Boolean(plugin.spectrum));
       document.body.classList.toggle("true-peak-window", Boolean(plugin.truePeak));
       update = mountPluginInterface($("plugin-interface"), $("plugin-error"), plugin, changeControl,
-        () => invoke("plugin_window_peak_levels"), changeAveraging);
+        () => invoke("plugin_window_peak_levels"), changeAveraging, changePeakHold);
     }
     if (current.trace) {
       const { generation, end } = current.trace;

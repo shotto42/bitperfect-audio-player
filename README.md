@@ -149,7 +149,9 @@ Open an active **Vectorscope** to view the stereo trace, correlation, and balanc
 
 ### FFT
 
-Open an active **FFT** to view the spectrum from the first nonzero bin through Nyquist, half the current PCM sample rate. The window opens at 960 × 440 logical pixels with all controls in one row. New instances start at **4096** resolution with logarithmic amplitude, a linear frequency axis, **Both** channels, and averaging **Off**. The chart shows the spacing in Hz per bin for the displayed frame, including while frozen.
+Open an active **FFT** to view the spectrum from the first nonzero bin through Nyquist, half the current PCM sample rate. The 960 × 440 window opens with all controls in one row, logarithmic amplitude and frequency axes, and **Both** channels selected. New instances start at **4096** resolution with **Averaging** and **Peak hold** off. The chart shows the spacing in Hz per bin for the displayed frame, including while frozen.
+
+The axes appear as soon as the window opens. They use the current PCM format when available and start at 44.1 kHz and 16-bit when there is no PCM stream.
 
 | FFT resolution | Samples per window | Bin spacing at 44.1 kHz | Updates per second |
 |---|---:|---:|---:|
@@ -158,11 +160,17 @@ Open an active **FFT** to view the spectrum from the first nonzero bin through N
 
 Both resolutions use a periodic four-term Blackman–Harris window to reduce leakage from strong tones. Each update computes a fresh FFT over the latest samples, so successive windows can overlap. The amplitude **Log** setting displays dBFS, with a floor of −140 dBFS for 16-bit PCM, −160 dBFS for 24-bit PCM, and −100 dBFS for other PCM formats. The amplitude **Linear** setting displays a percentage of full scale.
 
-Drag the spectrum left for a more linear frequency scale or right for more logarithmic spacing. Use **Log frequency** to switch directly between linear and maximum logarithmic spacing. At maximum, the scale gives frequencies below 5 kHz more room and keeps the spacing near 0 Hz nearly linear. You can adjust the scale while the spectrum is frozen.
+In **Log** amplitude mode, drag the dB labels down to spread out louder levels or up to spread out quieter levels. The other end compresses to keep the full dB range visible. Double-click the dB scale to restore even spacing. You can also focus the scale and use Up and Down to adjust it or Enter to reset it. These adjustments work while the spectrum is frozen.
+
+**Log frequency** starts enabled and gives frequencies below 5 kHz more room while keeping the spacing near 0 Hz nearly linear. Click it to switch to linear spacing. Drag the spectrum left for more linear spacing or right for more logarithmic spacing, including while the spectrum is frozen.
 
 Use the **Averaging** slider to select 0 (**Off**) through 50 spectra. Each update averages each bin's linear amplitude over that many recent spectra. While the average fills, it uses the spectra collected so far. A new stream or FFT resolution starts a fresh average. While the display is frozen, averaging continues and the latest result appears when you resume.
 
 **Both** combines the first two channels by power so that opposite-polarity signals remain visible. Choose **Left** or **Right** to inspect one channel. On mono input, all three choices show the same spectrum. **Freeze** holds the displayed frame while playback continues. You can inspect another channel of that frame or press **Freeze** again to resume updates.
+
+Turn on **Peak hold** to show the highest unaveraged level reached by each bin as a gold-orange trace. The analyzer keeps measuring while the display is frozen. Turn **Peak hold** off and on to start fresh. A change in sample rate or FFT resolution starts a new hold because it changes the bin frequencies.
+
+Move the mouse over the plot to read the frequency to three decimal places in kHz and the level to one decimal place in dBFS beside the pointer. With **Peak hold** enabled, the readout also shows the held level at the same frequency.
 
 See [the plugin development guide](docs/PLUGIN.md) to write a plugin and [AGENTS.md](AGENTS.md) for the application architecture.
 

@@ -31,7 +31,7 @@ function showSliderValue(input, readout, control) {
   input.setAttribute("aria-valuetext", label);
 }
 
-export function mountPluginInterface(panel, error, plugin, onChange, readPeakLevels, onAveraging) {
+export function mountPluginInterface(panel, error, plugin, onChange, readPeakLevels, onAveraging, onPeakHold) {
   charts.get(panel)?.dispose();
   charts.delete(panel);
   panel.replaceChildren();
@@ -41,6 +41,8 @@ export function mountPluginInterface(panel, error, plugin, onChange, readPeakLev
     hasChannels: plugin.spectrumChannels,
     averaging: plugin.spectrumAveraging,
     onAveraging,
+    peakCapture: plugin.spectrumPeakHold,
+    onPeakHold,
   }) : null;
   const truePeak = plugin.truePeak
     ? mountTruePeak(panel, plugin.meters.slice(0, 4).map((meter) => meter.label),
@@ -148,11 +150,18 @@ export function mountPluginInterface(panel, error, plugin, onChange, readPeakLev
     return { input, value };
   });
 
-  function update(current, { trace, spectrum: frame, peakHistogram, playing, transferCurve: points, transferRange } = {}) {
+  function update(current, {
+    trace, spectrum: frame, spectrumFormat, spectrumPeaks, peakHistogram, playing, transferCurve: points, transferRange,
+  } = {}) {
     error.hidden = !current.error;
     text(error, current.error ? `Bypassed · ${current.error}` : "");
     const live = playing && !current.error;
-    spectrum?.update(live ? frame : null, Boolean(current.error));
+    spectrum?.update(live ? frame : null, {
+      format: spectrumFormat,
+      disabled: Boolean(current.error),
+      peaks: spectrumPeaks,
+      capture: current.spectrumPeakHold,
+    });
     truePeak?.update(current.meters, peakHistogram);
     transferCurve?.update(points, live ? transferRange : null);
     if (!truePeak && (!scope || scope.update(trace, live))) {

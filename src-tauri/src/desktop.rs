@@ -348,6 +348,8 @@ struct PluginWindowState {
     trace: Option<ScopeTrace>,
     spectrum: Option<SpectrumFrame>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    spectrum_peaks: Option<SpectrumFrame>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     peak_histogram: Option<Vec<[u32; 4]>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     transfer_curve: Option<Vec<[f32; 2]>>,
@@ -373,6 +375,7 @@ fn plugin_window_state(
         .then(|| active.plugin.scope_trace(scope_cursor))
         .flatten();
     let spectrum = live.then(|| active.plugin.spectrum_frame()).flatten();
+    let spectrum_peaks = active.plugin.spectrum_peaks();
     let peak_histogram = active.plugin.peak_histogram();
     let updated_curve = active
         .plugin
@@ -385,6 +388,7 @@ fn plugin_window_state(
         active,
         trace,
         spectrum,
+        spectrum_peaks,
         peak_histogram,
         transfer_curve,
         transfer_curve_preset,
@@ -422,6 +426,18 @@ fn set_plugin_window_averaging(
     let id = plugin_window_id(&window)?;
     player
         .send(Message::SpectrumAveraging { id, frames })
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn set_plugin_window_peak_hold(
+    window: WebviewWindow,
+    player: State<'_, Player>,
+    capture: Option<String>,
+) -> Reply<()> {
+    let id = plugin_window_id(&window)?;
+    player
+        .send(Message::SpectrumPeakHold { id, capture })
         .map_err(|error| error.to_string())
 }
 
@@ -480,7 +496,8 @@ pub fn run() {
             plugin_window_state,
             plugin_window_peak_levels,
             set_plugin_window_param,
-            set_plugin_window_averaging
+            set_plugin_window_averaging,
+            set_plugin_window_peak_hold
         ])
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, WindowEvent::Destroyed) {
