@@ -17,10 +17,10 @@ def triode(mu, exponent, kg, kp, knee):
     return current
 
 
-def pentode(mu, exponent, kg, kp, knee, screen):
+def pentode(mu, exponent, kg, kp, knee, screen, plate_slope=0):
     def current(plate, grid):
         effective = screen / kp * softplus(kp * (1 / mu + grid / screen))
-        return 2 * effective**exponent / kg * math.atan(plate / knee)
+        return 2 * effective**exponent / kg * math.atan(plate / knee) * (1 + plate_slope * plate)
 
     return current
 
@@ -43,6 +43,7 @@ def grid_voltage(bias, swing):
 
 def single_ended(current, plate, bias, load):
     idle = current(plate, bias)
+    # The AC load line crosses the quiescent point and reaches supply at cutoff.
     supply = plate + load * idle
 
     def transfer(x):
@@ -94,15 +95,48 @@ def western_electric_300b(x):
 
 def profiles():
     # Numerical plate-curve fits and operating points are documented in docs/PLUGIN.md.
-    return [
-        ("12AX7", single_ended(triode(100, 1.4, 1060, 600, 300), 165, -1.5, 100_000)),
-        ("12AU7", single_ended(triode(21.5, 1.3, 1180, 84, 300), 145, -6, 22_000)),
-        ("6SN7", single_ended(triode(21.07, 1.341, 1446.2, 157.81, 179.4), 175, -7, 33_000)),
+    ax7 = triode(100, 1.4, 1060, 600, 300)
+    au7 = triode(21.5, 1.3, 1180, 84, 300)
+    sn7 = triode(21.07, 1.341, 1446.2, 157.81, 179.4)
+    sv300b = triode(3.91, 1.301, 943.5, 229.85, 300)
+    pentodes = [
+        ("EL84", (21.29, 1.240, 401.7, 111.04, 17.9), (-7.3, 5_200), (300, -11, 300, 8_000)),
+        ("EL34", (12.02, 1.169, 353.9, 61.11, 29.9), (-13.5, 2_000), (400, -35, 375, 3_400)),
+        ("6L6GC", (8.7, 1.35, 1460, 48, 12), (-14, 2_500), (450, -38, 400, 5_600)),
+        ("KT88", (12.38, 1.246, 340.4, 26.48, 36.5), (-16, 3_000), (500, -48, 400, 4_300)),
+    ]
+    single_ended_profiles = [
+        ("12AX7", single_ended(ax7, 165, -1.5, 100_000)),
+        ("12AU7", single_ended(au7, 145, -6, 22_000)),
+        ("6SN7", single_ended(sn7, 175, -7, 33_000)),
         ("300B", western_electric_300b),
-        ("EL84", push_pull(pentode(21.29, 1.240, 401.7, 111.04, 17.9, 300), 300, -11, 8_000)),
-        ("EL34", push_pull(pentode(12.02, 1.169, 353.9, 61.11, 29.9, 375), 400, -35, 3_400)),
-        ("6L6GC", push_pull(pentode(8.7, 1.35, 1460, 48, 12, 400), 450, -38, 5_600)),
-        ("KT88", push_pull(pentode(12.38, 1.246, 340.4, 26.48, 36.5, 400), 500, -48, 4_300)),
+    ]
+    push_pull_profiles = [
+        ("12AX7", push_pull(ax7, 165, -1.9, 200_000)),
+        ("12AU7", push_pull(au7, 145, -8, 44_000)),
+        ("6SN7", push_pull(sn7, 175, -10, 66_000)),
+        ("300B", push_pull(sv300b, 350, -86, 5_000)),
+    ]
+    for name, fit, class_a, class_ab in pentodes:
+        bias, load = class_a
+        single_ended_profiles.append((name, single_ended(pentode(*fit, 250), 250, bias, load)))
+        plate, bias, screen, load = class_ab
+        push_pull_profiles.append((name, push_pull(pentode(*fit, screen), plate, bias, load)))
+
+    # Fit the 225 V screen curves in the Tung-Sol KT170 datasheet, including
+    # the rise in plate current with plate voltage above the knee.
+    kt170 = pentode(7.351, 1.5763, 2600.2, 45.05, 8.23, 225, plate_slope=0.0013)
+    single_ended_profiles.append(("KT170", single_ended(kt170, 400, -14, 3_000)))
+    push_pull_profiles.append(("KT170", push_pull(kt170, 400, -25, 5_000)))
+
+    # Match the ABI's mode-major ordering and the Tube selector's order.
+    return [
+        (f"{name} · {stage}", transfer)
+        for stage, tubes in [
+            ("Single-ended Class A", single_ended_profiles),
+            ("Push-pull Class AB", push_pull_profiles),
+        ]
+        for name, transfer in tubes
     ]
 
 

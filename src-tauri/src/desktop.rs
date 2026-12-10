@@ -352,6 +352,8 @@ struct PluginWindowState {
     #[serde(skip_serializing_if = "Option::is_none")]
     transfer_curve: Option<Vec<[f32; 2]>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    transfer_curve_preset: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     transfer_range: Option<[f32; 2]>,
 }
 
@@ -372,11 +374,12 @@ fn plugin_window_state(
         .flatten();
     let spectrum = live.then(|| active.plugin.spectrum_frame()).flatten();
     let peak_histogram = active.plugin.peak_histogram();
-    let transfer_curve = active
+    let updated_curve = active
         .plugin
         .transfer_curve()
-        .filter(|(preset, _)| Some(*preset) != curve_preset)
-        .map(|(_, points)| points.to_vec());
+        .filter(|(preset, _)| Some(*preset) != curve_preset);
+    let transfer_curve = updated_curve.map(|(_, points)| points.to_vec());
+    let transfer_curve_preset = updated_curve.map(|(preset, _)| preset);
     let transfer_range = live.then(|| active.plugin.transfer_range()).flatten();
     Ok(Some(PluginWindowState {
         active,
@@ -384,6 +387,7 @@ fn plugin_window_state(
         spectrum,
         peak_histogram,
         transfer_curve,
+        transfer_curve_preset,
         transfer_range,
     }))
 }

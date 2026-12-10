@@ -4,10 +4,10 @@ Bitstream hosts WebAssembly core modules through Wasmi. An **Analyzer** measures
 
 ## Start with an example
 
-Use [true-peak.wat](../plugins/true-peak.wat) for an inter-sample peak meter, [vectorscope.wat](../plugins/vectorscope.wat) for a stereo analyzer with a live trace, [fft.wat](../plugins/fft.wat) for a frequency analyzer, [loudness.wat](../plugins/loudness.wat) for a filter with a bypass checkbox, or [tube-stage.wat](../plugins/tube-stage.wat) for a nonlinear effect with preset switching. Keep the module source in the checkout and compile WAT with the repository's [compile_plugin example](../src-tauri/examples/compile_plugin.rs).
+Use [true-peak.wat](../plugins/true-peak.wat) for an inter-sample peak meter, [vectorscope.wat](../plugins/vectorscope.wat) for a stereo analyzer with a live trace, [fft.wat](../plugins/fft.wat) for a frequency analyzer, [loudness.wat](../plugins/loudness.wat) for a filter with a bypass checkbox, [tube-stage.wat](../plugins/tube-stage.wat) for a nonlinear effect with preset switching, or [gain-control.wat](../plugins/gain-control.wat) for linked attenuation and Mid/Side power transfer. Keep the module source in the checkout and compile WAT with the repository's [compile_plugin example](../src-tauri/examples/compile_plugin.rs).
 
 ```sh
-cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin -- plugins/true-peak.wat plugins/loudness.wat plugins/vectorscope.wat plugins/fft.wat plugins/tube-stage.wat
+cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin -- plugins/true-peak.wat plugins/loudness.wat plugins/vectorscope.wat plugins/fft.wat plugins/tube-stage.wat plugins/gain-control.wat
 ```
 
 The compiler writes a `.wasm` file beside each `.wat` input. Use the same command with the path to your own WAT file. Other toolchains can emit the same freestanding WebAssembly module if they produce the required exports and memory layout.
@@ -40,7 +40,7 @@ Emit a WebAssembly core module with zero imports and no start function. The host
 | `meter` | `(index: i32) -> f32` | Required when the UI declares meters. Return the value in the declared display unit. |
 | `set_param` | `(index: i32, value: f32) -> ()` | Required when the UI declares controls. Apply a value to this instance. |
 
-The host sets declared control defaults when it instantiates a plugin and calls `meter` after successful processing. A trap, nonzero `process` result, or exhausted fuel bypasses the instance and playback continues. Keep hot loops bounded by the current block size and keep meter reads inexpensive. The host's current fuel budgets are defined beside the ABI calls in [plugin.rs](../src-tauri/src/plugin.rs).
+The host sets declared control defaults when it instantiates a plugin and calls `meter` after successful processing. A trap, nonzero `process` result, or exhausted fuel bypasses the instance and playback continues. Fuel limits the WebAssembly instructions each call can execute, independently of CPU utilization. A DSP `process` call receives 4,096 units plus 96 per frame for shared work such as parameter ramps and 240 per interleaved sample. Keep hot loops bounded by the current block size and keep meter reads inexpensive. The host's current fuel budgets are defined beside the ABI calls in [plugin.rs](../src-tauri/src/plugin.rs).
 
 ## Process PCM safely
 
@@ -68,9 +68,13 @@ Put UTF-8 JSON in a custom section named `bitstream.ui`. The WAT examples use `(
 
 Arrays may be omitted and can contain up to eight entries each. `unit` is optional. Use finite increasing bounds, positive control steps, and a default `value` inside the control's range. Meter and control indices are zero-based and follow their respective arrays. Bitstream renders the meters and sliders in its own resizable window for each active instance.
 
-To render a selector, add a `choices` array of two to eight labels to a control. Use `min: 0`, `max` equal to the last choice index, `step: 1`, and an integer default. The value passed to `set_param` is the index of the selected choice.
+To render a selector, add a `choices` array of two to sixteen labels to a control. Use `min: 0`, `max` equal to the last choice index, `step: 1`, and an integer default. The value passed to `set_param` is the index of the selected choice.
 
 To render a checkbox, set `checkbox: true`, `min: 0`, `max: 1`, and `step: 1`. Use a default `value` of 0 for unchecked or 1 for checked. The host passes those same values to `set_param`.
+
+To make a checkbox link two sliders, set `links` to an array of two distinct zero-based slider indices. A slider can belong to one link. The sliders must have identical ranges and steps, and identical defaults when the link starts checked. Enabling the link calls `set_param` for the checkbox and sets both sliders to the lower value. While checked, adjusting either slider calls `set_param` for both.
+
+A slider can use `minLabel` to replace the numeric readout at its minimum, such as `"minLabel": "Mute"`. A slider with `min` equal to `-max` can use `endLabels`, an array in left-to-right order such as `["Side", "Mid"]`. The readout shows **Center** at zero and the magnitude and direction elsewhere. These labels also supply accessibility text. The module receives numeric values.
 
 ### Expose a vectorscope trace
 
@@ -101,26 +105,33 @@ Set `"truePeak": true` in `bitstream.ui` on an analyzer and declare eight meters
 - The example uses a WebAssembly SIMD implementation of the Annex 2 FIR at 4× through 48 kHz, evaluates two phases per input frame through 96 kHz, and measures native sample peaks at higher rates. It uses the first two channels and mirrors mono. Mid is `(L + R) / 2` and Side is `(L - R) / 2`. [ITU-R BS.1770-5 Annex 2](https://www.itu.int/rec/R-REC-BS.1770-5-202311-I/en)
 - The live stripes target 20 updates per second. Bitstream displays each channel's highest measured true peak across all readings between bar updates, including samples accumulated during a delayed update. Peak markers rise with the stripes and accelerate down the scale as the level falls. The histogram and maxima remain available at the end of playback. Opening or reopening the stream, including seeking or resuming, resets the measurements.
 
+## Gain Control power transfer
+
+Gain Control computes Mid as `(L + R) / 2` and Side as `(L − R) / 2`. It scales the source waveform by `sqrt(1 − feed²)` and adds `feed × source` to the destination waveform. It uses roughly 120 ms of smoothed Left and Right power to compensate the stereo pair for constructive or destructive mixing before applying output gains. At strong channel imbalances the crossfeed polarity can ramp to avoid cancellation. This keeps average energy stable on steady signals. Short-term energy can vary with the mix and while the estimate adapts. Gain and transfer changes ramp over about 20 ms. A stream reset clears the measurements and keeps the selected settings.
+
 ## Tube Stage curves
 
-Each profile describes a static loaded stage. Drive scales the grid swing and applies reciprocal gain after the transfer. At 0 dB Drive a full-scale peak corresponds to a grid swing equal to the magnitude of the bias voltage. Each curve has unity small-signal gain. The preamp and push-pull profiles use Koren plate-current equations with published fit coefficients and the representative operating points below. Push-pull uses fixed screens, matched tubes and an ideal center-tapped transformer. The positive-grid knee is an approximation of grid-current loading. [Koren's plate-current equations](https://www.i-t.com/blog/updating-norman-korens-tube-amplifier-design/improved-vacuum-tube-models-for-spice/) · [Published tube curve fits](https://github.com/lucasmoraeseng/CanisTech_LTSpice/blob/main/bkp_Ltspice_org/lib/sub/Tubes_Koren.lib)
+Each tube has a static loaded curve for single-ended Class A and push-pull Class AB. Drive scales the grid swing and applies reciprocal gain after the transfer. At 0 dB Drive a full-scale peak corresponds to a grid swing equal to the magnitude of the selected stage’s bias voltage. Each curve has unity small-signal gain. The models use Koren plate-current equations, with a fitted harmonic response for the single-ended 300B. Push-pull uses matched tubes and an ideal center-tapped transformer. As drive increases, conduction shifts toward one tube at a time. The positive-grid knee approximates grid-current loading. These are representative operating points for a static simulation, with fixed screen voltage where applicable. [Koren's plate-current equations](https://www.i-t.com/blog/updating-norman-korens-tube-amplifier-design/improved-vacuum-tube-models-for-spice/) · [Published tube curve fits](https://github.com/lucasmoraeseng/CanisTech_LTSpice/blob/main/bkp_Ltspice_org/lib/sub/Tubes_Koren.lib) · [Svetlana 300B fit](https://github.com/smalcolmbrown/Koren_Tubes/blob/main/Koren_Tubes_25.cir) · [Push-pull load lines](https://www.valvewizard.co.uk/pp.html)
 
-| Tube | Stage | Idle plate voltage | Grid bias | Screen voltage | Load |
-|---|---|---:|---:|---:|---:|
-| 12AX7 / ECC83 | Single-ended preamp | 165 V | −1.5 V | | 100 kΩ |
-| 12AU7 / ECC82 | Single-ended preamp | 145 V | −6 V | | 22 kΩ |
-| 6SN7 | Single-ended preamp | 175 V | −7 V | | 33 kΩ |
-| 300B | Single-ended Class A, 60 mA idle | 350 V | −74 V | | 3 kΩ |
-| EL84 / 6BQ5 | Class AB push-pull | 300 V | −11 V | 300 V | 8 kΩ plate-to-plate |
-| EL34 | Class AB push-pull | 400 V | −35 V | 375 V | 3.4 kΩ plate-to-plate |
-| 6L6GC | Class AB push-pull | 450 V | −38 V | 400 V | 5.6 kΩ plate-to-plate |
-| KT88 | Class AB push-pull | 500 V | −48 V | 400 V | 4.3 kΩ plate-to-plate |
+| Tube | Single-ended plate / grid / screen | Load | Push-pull plate / grid / screen | Plate-to-plate load |
+|---|---:|---:|---:|---:|
+| 12AX7 / ECC83 | 165 / −1.5 / — V | 100 kΩ | 165 / −1.9 / — V | 200 kΩ |
+| 12AU7 / ECC82 | 145 / −6 / — V | 22 kΩ | 145 / −8 / — V | 44 kΩ |
+| 6SN7 | 175 / −7 / — V | 33 kΩ | 175 / −10 / — V | 66 kΩ |
+| 300B | 350 / −74 / — V | 3 kΩ | 350 / −86 / — V | 5 kΩ |
+| EL84 / 6BQ5 | 250 / −7.3 / 250 V | 5.2 kΩ | 300 / −11 / 300 V | 8 kΩ |
+| EL34 | 250 / −13.5 / 250 V | 2 kΩ | 400 / −35 / 375 V | 3.4 kΩ |
+| 6L6GC | 250 / −14 / 250 V | 2.5 kΩ | 450 / −38 / 400 V | 5.6 kΩ |
+| KT88 | 250 / −16 / 250 V | 3 kΩ | 500 / −48 / 400 V | 4.3 kΩ |
+| KT170 | 400 / −14 / 225 V | 3 kΩ | 400 / −25 / 225 V | 5 kΩ |
 
-The 300B curve uses the published harmonic measurements at the stated operating point. It fits the second and third harmonics at a 74 V peak grid swing and extends that fit into smooth saturation above the reference swing. Western Electric's small-signal formulas predict that halving the grid swing drops the second harmonic by another 6 dB and the third by another 12 dB relative to the fundamental. The slight asymmetry near the bias point therefore produces a measurable second harmonic even when the highlighted span looks nearly straight. [Western Electric 300B operating table and formulas](https://sepeaaudio.com/content/Western_Electric_300B_Vacuum_Tube_for_Audio_Amplifiers_Specifications_Datasheet.pdf#page=3)
+The KT170 uses a smooth fit to Tung-Sol’s plate and transfer curves at a 225 V screen voltage. Its single-ended model uses the datasheet test point. For push-pull, the model uses a colder bias and a representative 5 kΩ plate-to-plate load. [Tung-Sol KT170 datasheet](https://shop.ehx.com/catalog/tubes-specs/KT170%20TS.pdf)
+
+The single-ended 300B curve uses the published harmonic measurements at 60 mA idle. It fits the second and third harmonics at a 74 V peak grid swing and extends that fit into smooth saturation above the reference swing. Western Electric's small-signal formulas predict that halving the grid swing drops the second harmonic by another 6 dB and the third by another 12 dB relative to the fundamental. The slight asymmetry near the bias point therefore produces a measurable second harmonic even when the highlighted span looks nearly straight. [Western Electric 300B operating table and formulas](https://sepeaaudio.com/content/Western_Electric_300B_Vacuum_Tube_for_Audio_Amplifiers_Specifications_Datasheet.pdf#page=3)
 
 The module upsamples the input to 2× with a half-band FIR, then uses the same filter to decimate the nonlinear residual. It removes DC from the residual near 5 Hz and adds the result to the linear signal delayed by five PCM frames. Bypass ramps to the undelayed input. A stream reset clears filter history and retains settings. After changing a model, run `python scripts/generate-tube-curves.py` from the checkout and recompile the WAT. The embedded curves let ordinary plugin builds run without Python.
 
-A DSP can show a transfer curve by declaring `transferCurveControl` as the zero-based index of its preset selector in `bitstream.ui`. Reserve separate curve and input range buffers, both disjoint from the host PCM buffer. Supply finite points in strictly increasing input order with negative and positive endpoints. Bitstream caches the curves during discovery. After each block, write the lowest and highest input in curve coordinates, or `+inf, -inf` if no sample drove the curve. Tube Stage measures both oversampling phases after Drive across all channels. Its plot shows the selected static curve, with the live range following the audio while the DSP crossfades between presets.
+A DSP can show a transfer curve by declaring `transferCurveControl` as the zero-based index of its preset selector in `bitstream.ui`. Optionally declare `transferCurveModeControl` as the index of a second selector. For two selectors, the index passed to `transfer_curve_ptr` is `mode * preset_count + preset`. With one selector the choice index is used directly. Reserve separate curve and input range buffers, both disjoint from the host PCM buffer. Supply finite points in strictly increasing input order with negative and positive endpoints. Bitstream caches the curves during discovery. After each block, write the lowest and highest input in curve coordinates, or `+inf, -inf` if no sample drove the curve. Tube Stage measures both oversampling phases after Drive across all channels. Its plot follows the selected tube and stage while the DSP crossfades between curves.
 
 ## Verify the plugin in Bitstream
 
@@ -131,8 +142,9 @@ A DSP can show a transfer curve by declaring `transferCurveControl` as the zero-
 5. For the vectorscope, check a centered in-phase tone for a vertical line and +1 correlation, an opposite-polarity pair for a horizontal line and −1 correlation, and a left-only tone for the left diagonal and −1 balance. Resize the live window while a trace is held to verify that the grid and trace scale together.
 6. For the FFT, play a 750 Hz tone at 48 kHz and check for a peak at bin 128 at **4096** resolution and bin 256 at **8192** resolution, with Nyquist at 24 kHz in both. At 96 kHz, expect bins 64 and 128, with Nyquist at 48 kHz. Drag the frequency axis and check that the peak follows the grid. A half-scale tone reads 50% or approximately −6 dBFS. Use a tone that switches between two levels to compare **Averaging** at 0 and 50. A constant signal produces no visible peak.
 7. For the True Peak Meter, play a faded 12 kHz tone at 48 kHz with samples `+0.9, +0.9, −0.9, −0.9` at steady state. Check for approximately +2.14 dBTP and histogram activity above zero. With the opposite polarity on the right, the Side peak matches Left and Right and Mid stays silent.
-8. For Tube Stage, put FFT after the **300B** profile at 0 dB Drive and use −6 dB Output trim for headroom. A full-scale 750 Hz tone at 48 kHz should produce harmonics at 1.5 kHz and 2.25 kHz, about 26 and 38 dB below the fundamental. At half-scale, expect about 32 and 50 dB below. Switch to a push-pull profile to compare its odd-harmonic emphasis. Toggle Bypass while listening for a smooth transition.
-9. To verify the 300B near its bias point, play a 1 kHz tone with a sample peak of about −0.25 dBFS at 44.1 kHz. Set **Drive** to −26.5 dB and **Output trim** to 0 dB. The transfer curve should show a driven range of about −0.046× to +0.046×. Measured relative to the 1 kHz fundamental, the 2 kHz harmonic should be about −53 dB and the 3 kHz harmonic about −92 dB. The FFT window can shift the displayed levels slightly when the tones fall between bins.
+8. For Tube Stage, put FFT after the **300B** in **Single-ended · Class A** at 0 dB Drive and use −6 dB Output trim for headroom. A full-scale 750 Hz tone at 48 kHz should produce harmonics at 1.5 kHz and 2.25 kHz, about 26 and 38 dB below the fundamental. At half-scale, expect about 32 and 50 dB below. Switch **Stage** to **Push-pull · Class AB** and check that the plot updates for the same tube and the 1.5 kHz harmonic disappears. Toggle Bypass while listening for a smooth transition.
+9. To verify the single-ended 300B near its bias point, play a 1 kHz tone with a sample peak of about −2.75 dBFS at 44.1 kHz. Set **Drive** to −24 dB and **Output trim** to 0 dB. The transfer curve should show a driven range of about −0.046× to +0.046×. Measured relative to the 1 kHz fundamental, the 2 kHz harmonic should be about −53 dB and the 3 kHz harmonic about −92 dB. The FFT window can shift the displayed levels slightly when the tones fall between bins.
 10. Put **True Peak Meter** after the last DSP when checking output headroom. An over-full-scale sample can pass through the chain in FP32, then clip during final requantization. Clipping creates extra harmonics that can fold back into the audible band. At 44.1 kHz, a 24 kHz component folds to 20.1 kHz. If nearby peaks appear in a capture of the clipped output, lower **Output trim** at the same Drive and repeat the measurement.
+11. For Gain Control, play a stereo tone. With **Link left & right** checked, set either gain to −20 dB and confirm both channels drop by 20 dB. Unlink the gains, mute one channel, then re-enable the link and verify both channels mute. Restore the gains to 0 dB and play a steady signal containing both Mid and Side. Check that the **Mid** endpoint makes the channels equal and the **Side** endpoint makes them equal in level and opposite in polarity. Compare average stereo power before and after the transfer with enough headroom to avoid clipping.
 
 Run the host's [Rust tests](../AGENTS.md#build-and-verification) when changing the ABI or chain processing. The tests in [plugin.rs](../src-tauri/src/plugin.rs) exercise the example modules, ordered processing, independent instances, and fuel exhaustion.

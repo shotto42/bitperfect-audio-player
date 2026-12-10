@@ -35,7 +35,7 @@ With Bitstream closed and builds stopped, run `cargo clean --manifest-path src-t
 The main window starts at 1180 × 930 logical pixels. The **Now playing** panel shows the selected track's cover and metadata above the audio output controls, with the track title in bold. At the default width, the **DSD playback** label, mode selector, and PCM rate selector fit on one row when **Convert to PCM** is selected.
 
 - Add files or drop files and folders. Bitstream scans folders and their subfolders for supported audio files, adds each batch alphabetically by filename, and plays the queue in its displayed order.
-- Drag a row by its handle to reorder it. With the handle focused, Up and Down also move the row. Click a title to play it. Space toggles playback, and Ctrl+O opens the file picker.
+- Drag a row by its handle to reorder it. With the handle focused, Up and Down also move the row. Click a title to play it. Space toggles playback, and Ctrl+O opens the file picker. In the bottom playback controls, **Stop** sits between **Play/Pause** and **Next track** and returns playback to the start.
 - Choose a DAC or sound card under **Audio output → Output device**. Windows lists WASAPI endpoints and installed ASIO drivers (64-bit). Linux lists ALSA hardware outputs. On both platforms, use **OS audio mixer** to play through the system mixer. Select **System default · OS mixer** to use the OS default, or select a specific mixer output. Use **Refresh audio devices** after connecting a device. Changing the output during playback reopens the track at its current position.
 - The signal indicator shows the active route and backend, including **Bit-perfect**, **DSP active**, **OS audio mixer**, **OS audio fallback**, or **ASIO PCM conversion** for PCM. The output panel gives the reason when an automatic fallback occurs or an output fails.
 - If an ASIO driver offers only 16-bit PCM, Bitstream plays converted DSD at 16 bits and reports the output depth. To retain all 24 bits of the conversion, choose a format with at least 24 bits in **ASIO settings**. On the Pioneer U‑05, the **32/32 Bits** setting is a compatible choice. [Pioneer ASIO setup](https://www.hysolid.com/howto.html)
@@ -90,11 +90,17 @@ PCM flows through up to eight active instances from top to bottom, including DSD
 
 With an active DSP stage, every plugin in the chain receives 32-bit floating-point PCM. A peak above 0 dBFS can pass to the next stage, where you can bring it back within range before output. Bitstream requantizes integer sources to their original bit depth after the last stage. Peaks still above full scale then clip at output. Analyzer-only chains keep the original PCM words.
 
-Compile the supplied True Peak Meter, Variable Loudness, Vectorscope, FFT, and Tube Stage sources into loadable `.wasm` modules in the checkout's `plugins/` folder. For an installed copy, place the compiled modules in the folder shown under **Available plugins**.
+Compile the supplied True Peak Meter, Variable Loudness, Vectorscope, FFT, Tube Stage, and Gain Control sources into loadable `.wasm` modules in the checkout's `plugins/` folder. For an installed copy, place the compiled modules in the folder shown under **Available plugins**.
 
 ```sh
-cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin -- plugins/true-peak.wat plugins/loudness.wat plugins/vectorscope.wat plugins/fft.wat plugins/tube-stage.wat
+cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin -- plugins/true-peak.wat plugins/loudness.wat plugins/vectorscope.wat plugins/fft.wat plugins/tube-stage.wat plugins/gain-control.wat
 ```
+
+### Gain Control
+
+Open an active **Gain Control** to attenuate the left and right outputs from 0 to −60 dB in 0.5 dB steps. Both gains start at 0 dB. The stop below −60 dB is **Mute**. **Link left & right** starts checked so either slider moves both. Clear it to adjust the channels separately. Checking it again brings both sliders to the quieter setting.
+
+The **Mid / Side transfer** slider starts at **Center**, where it leaves the stereo mix alone. Move it left toward **Side** to blend the shared stereo signal into the difference signal. Move it right toward **Mid** to blend the difference signal into the shared signal. At either end, only the selected component remains once the adjustment settles. Gain Control compensates for changes in average stereo energy before the Left and Right gains. Individual peaks can still change. Gain and transfer changes ramp over about 20 ms of PCM. Transfer uses the first two channels. For mono, use **Left gain**. Additional channels pass through.
 
 ### Variable Loudness
 
@@ -106,13 +112,13 @@ Check **Bypass** to compare with the original signal. Clear the checkbox to hear
 
 ### Tube Stage
 
-Open an active **Tube Stage** and choose a tube profile. The **12AX7**, **12AU7**, and **6SN7** model single-ended preamps. **300B**, the default, models a single-ended Class A power stage. The **EL84**, **EL34**, **6L6GC**, and **KT88** model matched Class AB push-pull pairs. Each profile uses its own bias and load, so its balance of harmonics changes as the signal gets louder.
+Open an active **Tube Stage** and choose a **Tube** and **Stage** independently. All nine tubes, including **KT170**, support **Single-ended · Class A** and **Push-pull · Class AB**. The default is **300B** in single-ended Class A. Each combination uses its own bias and load, so you can switch stages on the same tube and hear how its harmonics change. The push-pull model uses a matched pair, which cancels even-order harmonics.
 
-Raise **Drive** (−36 to +18 dB) to push more of the signal into the curved part of the tube response. Tube Stage compensates for Drive in the small-signal region. Use **Output trim** (−12 to +6 dB) to level-match the processed sound or make room for peaks. Both controls start at 0 dB. Check **Bypass** to compare with the signal entering the plugin. Changes ramp over about 20 ms of playback. Bitstream counts the entry as an active DSP stage while it is in the chain.
+Raise **Drive** (−24 to +12 dB) to push more of the signal into the curved part of the tube response. Tube Stage compensates for Drive in the small-signal region. Use **Output trim** (−12 to +6 dB) to level-match the processed sound or make room for peaks. Both controls start at 0 dB. Check **Bypass** to compare with the signal entering the plugin. Changes ramp over about 20 ms of playback. Bitstream counts the entry as an active DSP stage while it is in the chain.
 
-The **Transfer curve** shows normalized stage output against grid swing for the selected tube. The orange segment highlights the range the audio recently drove across all channels. Raise **Drive** to see it reach the curved regions. The curve shows the tube response before output trim. The highlight clears on pause or once bypass settles.
+The **Transfer curve** shows normalized stage output against grid swing for the selected tube and stage. The orange segment highlights the range the audio recently drove across all channels. Raise **Drive** to see it reach the curved regions. The curve shows the tube response before output trim. The highlight clears on pause or once bypass settles.
 
-Tube Stage applies to PCM and DSD converted to PCM. Place **FFT** or **True Peak Meter** after it to inspect the harmonics or output peaks. Even a narrow span around the center of the transfer curve can produce visible harmonics. For example, a 1 kHz sine that drives the **300B** to ±0.046× its reference swing produces peaks at 2 and 3 kHz about 53 and 92 dB below the 1 kHz tone. See the [tube stage design notes](docs/PLUGIN.md#tube-stage-curves) for the modeled operating points and test settings.
+Tube Stage applies to PCM and DSD converted to PCM. Place **FFT** or **True Peak Meter** after it to inspect the harmonics or output peaks. A 1 kHz sine that drives the single-ended **300B** to ±0.046× its reference swing produces peaks at 2 and 3 kHz about 53 and 92 dB below the 1 kHz tone. See the [tube stage design notes](docs/PLUGIN.md#tube-stage-curves) for the modeled operating points and test settings.
 
 ### True Peak Meter
 

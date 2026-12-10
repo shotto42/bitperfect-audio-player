@@ -7,6 +7,7 @@ let update;
 let scopeCursor;
 let displayName;
 let curvePreset;
+let controlChange = Promise.resolve();
 let averagingChange = Promise.resolve();
 
 function showError(message) {
@@ -15,7 +16,7 @@ function showError(message) {
 }
 
 function changeControl(index, value) {
-  invoke("set_plugin_window_param", { index, value }).catch(showError);
+  controlChange = controlChange.then(() => invoke("set_plugin_window_param", { index, value })).catch(showError);
 }
 
 function changeAveraging(frames) {
@@ -46,7 +47,7 @@ async function poll() {
       scopeCursor = { generation, end };
     }
     update(plugin, current);
-    if (current.transferCurve) curvePreset = plugin.controls[plugin.transferCurveControl].value;
+    if (current.transferCurve) curvePreset = current.transferCurvePreset;
     if (plugin.scope && playing && !plugin.error) delay = 30;
     if (plugin.spectrum && playing && !plugin.error) delay = 25;
     text($("plugin-details"), `${pluginCategory(plugin)} · Stage ${stage}`);

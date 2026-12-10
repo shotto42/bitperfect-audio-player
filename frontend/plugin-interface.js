@@ -18,6 +18,19 @@ function meterValue(value, unit) {
   return value == null ? "—" : `${Number(value.toFixed(2))}${unit ? ` ${unit}` : ""}`;
 }
 
+function showSliderValue(input, readout, control) {
+  const value = input.valueAsNumber;
+  let label = meterValue(value, control.unit);
+  if (control.minLabel && value === control.min) {
+    label = control.minLabel;
+  } else if (control.endLabels) {
+    label = value === 0 ? "Center"
+      : `${meterValue(Math.abs(value), control.unit)} ${control.endLabels[Number(value > 0)]}`;
+  }
+  text(readout, label);
+  input.setAttribute("aria-valuetext", label);
+}
+
 export function mountPluginInterface(panel, error, plugin, onChange, readPeakLevels, onAveraging) {
   charts.get(panel)?.dispose();
   charts.delete(panel);
@@ -64,11 +77,17 @@ export function mountPluginInterface(panel, error, plugin, onChange, readPeakLev
       text(value, meterValue(reading, meter.unit));
     };
   });
+  const sliderLinks = new Map();
   const controls = plugin.controls.map((control, index) => {
     const wrapper = node("label", "plugin-control");
     if (control.checkbox) {
       const input = node("input");
       input.type = "checkbox";
+      if (control.links) {
+        const [left, right] = control.links;
+        sliderLinks.set(left, { toggle: input, peer: right });
+        sliderLinks.set(right, { toggle: input, peer: left });
+      }
       if (onChange) {
         input.addEventListener("change", () => onChange(index, Number(input.checked)));
       }
@@ -88,7 +107,8 @@ export function mountPluginInterface(panel, error, plugin, onChange, readPeakLev
       }
       wrapper.append(node("span", null, control.label), input);
       if (spectrum?.toolbar) spectrum.toolbar.insertBefore(wrapper, spectrum.toolbar.lastElementChild);
-      else if (plugin.name === "Variable Loudness" && control.label === "Filter") {
+      else if (index === plugin.transferCurveModeControl ||
+          (plugin.name === "Variable Loudness" && control.label === "Filter")) {
         panel.insertBefore(wrapper, panel.querySelector(".plugin-slider"));
       } else {
         panel.append(wrapper);
@@ -107,11 +127,23 @@ export function mountPluginInterface(panel, error, plugin, onChange, readPeakLev
     caption.append(node("span", null, control.label), value);
     if (onChange) {
       input.addEventListener("input", () => {
-        text(value, meterValue(input.valueAsNumber, control.unit));
+        showSliderValue(input, value, control);
+        const link = sliderLinks.get(index);
+        if (link?.toggle.checked) {
+          const peer = controls[link.peer];
+          peer.input.value = input.value;
+          showSliderValue(peer.input, peer.value, plugin.controls[link.peer]);
+        }
         onChange(index, input.valueAsNumber);
       });
     }
     wrapper.append(caption, input);
+    if (control.endLabels) {
+      const ends = node("span", "plugin-slider-ends");
+      ends.setAttribute("aria-hidden", "true");
+      ends.append(...control.endLabels.map((label) => node("span", null, label)));
+      wrapper.append(ends);
+    }
     panel.append(wrapper);
     return { input, value };
   });
@@ -130,9 +162,11 @@ export function mountPluginInterface(panel, error, plugin, onChange, readPeakLev
       const { input, value } = controls[index];
       input.disabled = !onChange || Boolean(current.error);
       if (document.activeElement === input) return;
+      const link = sliderLinks.get(index);
+      if (link?.toggle.checked && document.activeElement === controls[link.peer].input) return;
       if (control.checkbox) input.checked = control.value === 1;
       else input.value = control.value;
-      if (value) text(value, meterValue(control.value, control.unit));
+      if (value) showSliderValue(input, value, control);
     });
   }
   update(plugin);
