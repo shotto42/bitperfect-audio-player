@@ -177,6 +177,7 @@ async fn audio_devices() -> Reply<Vec<output::Device>> {
 #[serde(rename_all = "camelCase")]
 struct MixerDevices {
     direct_backend: &'static str,
+    dop_available: bool,
     devices: Vec<output::Device>,
 }
 
@@ -184,7 +185,8 @@ struct MixerDevices {
 async fn mixer_devices() -> Reply<MixerDevices> {
     let devices = blocking(output::mixer_devices).await?;
     Ok(MixerDevices {
-        direct_backend: if cfg!(windows) { "WASAPI" } else { "ALSA" },
+        direct_backend: output::DIRECT_BACKEND,
+        dop_available: output::DOP_AVAILABLE,
         devices,
     })
 }
@@ -458,6 +460,16 @@ fn plugins_folder(app: &AppHandle) -> tauri::Result<PathBuf> {
         if portable.is_dir() {
             return Ok(portable);
         }
+        #[cfg(target_os = "macos")]
+        if let Some(bundle) = bin.parent().and_then(Path::parent)
+            && bundle.extension().is_some_and(|ext| ext == "app")
+            && let Some(parent) = bundle.parent()
+        {
+            let portable = parent.join("plugins");
+            if portable.is_dir() {
+                return Ok(portable);
+            }
+        }
         if let Some(project) = bin
             .ancestors()
             .find(|ancestor| ancestor.join("src-tauri/tauri.conf.json").is_file())
@@ -521,6 +533,12 @@ pub fn run() {
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("run Bitstream");
+        .build(tauri::generate_context!())
+        .expect("build Bitstream")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if matches!(_event, tauri::RunEvent::Exit) {
+                _app.state::<Player>().shutdown();
+            }
+        });
 }

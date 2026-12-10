@@ -8,6 +8,14 @@ mod asio;
 pub use asio::{control_panel as asio_control_panel, devices as asio_devices, open as open_asio};
 
 pub const ASIO_AVAILABLE: bool = cfg!(all(windows, target_pointer_width = "64"));
+pub const DOP_AVAILABLE: bool = cfg!(any(windows, target_os = "linux"));
+
+#[cfg(windows)]
+pub const DIRECT_BACKEND: &str = "WASAPI";
+#[cfg(target_os = "linux")]
+pub const DIRECT_BACKEND: &str = "ALSA";
+#[cfg(target_os = "macos")]
+pub const DIRECT_BACKEND: &str = "Core Audio";
 
 #[cfg(not(all(windows, target_pointer_width = "64")))]
 pub fn asio_devices() -> Result<Vec<Device>> {
@@ -32,6 +40,10 @@ pub use linux::{devices, mixer_devices, open, open_mixer};
 mod windows;
 #[cfg(windows)]
 pub use windows::{devices, devices as mixer_devices, open, open_mixer};
+#[cfg(target_os = "macos")]
+mod core_audio;
+#[cfg(target_os = "macos")]
+pub use core_audio::{devices, devices as mixer_devices, open, open_mixer};
 
 #[derive(Serialize)]
 pub struct Device {
@@ -99,6 +111,14 @@ pub trait Sink {
     fn write(&mut self, data: &[u8]) -> Result<usize>;
     fn padding(&self) -> Result<u64>;
     fn finish(&mut self) -> Result<()>;
+
+    fn can_reuse(&self) -> bool {
+        false
+    }
+
+    fn prepare_reuse(&mut self) -> bool {
+        false
+    }
 }
 
 pub struct Output {
@@ -163,6 +183,7 @@ impl Encoding {
     }
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 fn unavailable_format(format: Format) -> String {
     if format.floating {
         "This track decodes to floating-point PCM.".into()

@@ -7,4 +7,4 @@
 - [tube-stage.wat](tube-stage.wat) models nine tubes, including KT170, in both single-ended Class A and push-pull Class AB. It includes drive, output trim, bypass, and a live transfer curve.
 - [gain-control.wat](gain-control.wat) provides linkable left and right attenuation and mute, with average stereo power compensation for Mid/Side transfer before the output gains.
 
-The Linux portable build compiles these examples into `.wasm` modules in this directory, where the AppImage can load them. For other builds, compile them manually and place them in the folder shown under **Available plugins**. [Build commands and plugin ABI](../docs/PLUGIN.md)
+The Linux and macOS portable scripts compile these examples into `.wasm` modules in this directory. Keep it beside `Bitstream.AppImage` or `Bitstream.app`. For Windows and other build workflows, compile the examples manually and place them in the folder shown under **Available plugins**. [Build commands and plugin ABI](../docs/PLUGIN.md)

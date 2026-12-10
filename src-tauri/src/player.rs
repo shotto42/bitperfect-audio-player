@@ -25,6 +25,7 @@ use read_ahead::{Read, ReadAhead};
 const STATE_INTERVAL: Duration = Duration::from_millis(75);
 const SCOPE_INTERVAL: Duration = Duration::from_millis(30);
 const AUDIO_POLL: Duration = Duration::from_millis(2);
+const OUTPUT_HANDOFF_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_ACTIVE_PLUGINS: usize = 8;
 
 #[derive(Clone, Copy, Default, PartialEq, Serialize)]
@@ -73,6 +74,7 @@ pub enum Control {
     Pause,
     Resume,
     Stop,
+    ReleaseOutput,
     Seek {
         seconds: f64,
     },
@@ -102,6 +104,8 @@ pub enum PluginAction {
 }
 
 pub enum Message {
+    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    Shutdown(Sender<()>),
     Play {
         request_id: u32,
         path: PathBuf,
@@ -142,6 +146,7 @@ impl Player {
                     shared,
                     state: Snapshot::default(),
                     active: None,
+                    held_output: None,
                     track: None,
                     available_plugins: Vec::new(),
                     plugins: Vec::new(),
@@ -157,6 +162,14 @@ impl Player {
         self.tx
             .send(message)
             .map_err(|_| anyhow::anyhow!("The playback worker has closed"))
+    }
+
+    #[cfg(all(feature = "desktop", target_os = "macos"))]
+    pub fn shutdown(&self) {
+        let (done, finished) = mpsc::channel();
+        if self.send(Message::Shutdown(done)).is_ok() {
+            let _ = finished.recv_timeout(Duration::from_secs(3));
+        }
     }
 
     pub fn watch_plugins(&self, folder: PathBuf) -> std::io::Result<PluginCatalogWatcher> {
@@ -204,7 +217,22 @@ struct Selected {
 }
 
 impl Selected {
-    fn open_pcm(&self, format: Format, stream: StreamKind) -> Result<Output> {
+    fn open_pcm(
+        &self,
+        format: Format,
+        stream: StreamKind,
+        held: Option<HeldOutput>,
+    ) -> Result<Output> {
+        if let Some(mut held) = held
+            && self.pcm_backend == PcmBackend::System
+            && self.device == held.device
+            && format == held.format
+            && held.output.sink.prepare_reuse()
+        {
+            held.output.route.dsd = None;
+            held.output.route.reason = None;
+            return Ok(held.output);
+        }
         match self.pcm_backend {
             PcmBackend::System => output::open(format, &self.device, stream),
             PcmBackend::Asio => output::open_asio(format, &self.asio_device, false),
@@ -213,10 +241,18 @@ impl Selected {
     }
 }
 
+struct HeldOutput {
+    output: Output,
+    format: Format,
+    device: String,
+    until: Instant,
+}
+
 struct Worker {
     shared: Arc<Mutex<Snapshot>>,
     state: Snapshot,
     active: Option<Playback>,
+    held_output: Option<HeldOutput>,
     track: Option<Selected>,
     available_plugins: Vec<Arc<PluginDefinition>>,
     plugins: Vec<Plugin>,
@@ -228,11 +264,24 @@ impl Worker {
     fn run(&mut self, commands: Receiver<Message>) {
         let mut last_publish = Instant::now();
         loop {
+            if self
+                .held_output
+                .as_ref()
+                .is_some_and(|held| Instant::now() >= held.until)
+            {
+                self.held_output = None;
+            }
             let command = if self.active.is_some() {
                 match commands.try_recv() {
                     Ok(command) => Some(command),
                     Err(mpsc::TryRecvError::Empty) => None,
                     Err(mpsc::TryRecvError::Disconnected) => return,
+                }
+            } else if let Some(held) = &self.held_output {
+                match commands.recv_timeout(held.until.saturating_duration_since(Instant::now())) {
+                    Ok(command) => Some(command),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 }
             } else {
                 match commands.recv() {
@@ -241,7 +290,9 @@ impl Worker {
                 }
             };
             if let Some(command) = command {
-                self.handle_and_publish(command);
+                if !self.handle_and_publish(command) {
+                    return;
+                }
                 last_publish = Instant::now();
                 continue;
             }
@@ -251,7 +302,7 @@ impl Worker {
                 match active.step(&mut self.plugins) {
                     Ok(Step::Ended) => {
                         self.state.position = active.position();
-                        self.active = None;
+                        self.hold_output();
                         self.state.status = Status::Ended;
                         self.publish();
                     }
@@ -276,7 +327,11 @@ impl Worker {
             }
             if stalled {
                 match commands.recv_timeout(AUDIO_POLL) {
-                    Ok(command) => self.handle_and_publish(command),
+                    Ok(command) => {
+                        if !self.handle_and_publish(command) {
+                            return;
+                        }
+                    }
                     Err(mpsc::RecvTimeoutError::Disconnected) => return,
                     Err(mpsc::RecvTimeoutError::Timeout) => (),
                 }
@@ -284,15 +339,26 @@ impl Worker {
         }
     }
 
-    fn handle_and_publish(&mut self, command: Message) {
-        if let Err(error) = self.handle(command) {
-            self.fail(error);
+    fn handle_and_publish(&mut self, command: Message) -> bool {
+        match self.handle(command) {
+            Ok(false) => return false,
+            Ok(true) => (),
+            Err(error) => self.fail(error),
         }
         self.publish();
+        true
     }
 
-    fn handle(&mut self, command: Message) -> Result<()> {
+    fn handle(&mut self, command: Message) -> Result<bool> {
         match command {
+            #[cfg(all(feature = "desktop", target_os = "macos"))]
+            Message::Shutdown(done) => {
+                // Release exclusive audio and restore the device before exiting.
+                self.active = None;
+                self.held_output = None;
+                let _ = done.send(());
+                return Ok(false);
+            }
             Message::Play {
                 request_id,
                 path,
@@ -302,7 +368,7 @@ impl Worker {
                 pcm_rate,
                 pcm_backend,
             } => {
-                self.active = None;
+                self.hold_output();
                 self.state.request_id = request_id;
                 self.state.spectrum_format = None;
                 self.track = Some(Selected {
@@ -326,6 +392,7 @@ impl Worker {
                     }
                     Control::Stop => {
                         self.active = None;
+                        self.held_output = None;
                         self.track = None;
                         self.state.position = 0.0;
                         self.state.status = Status::Idle;
@@ -333,14 +400,19 @@ impl Worker {
                         self.state.spectrum_format = None;
                         self.state.error = None;
                     }
+                    Control::ReleaseOutput if self.state.status == Status::Ended => {
+                        self.held_output = None;
+                    }
                     Control::Seek { seconds } => {
                         ensure!(
                             seconds.is_finite() && seconds >= 0.0,
                             "Invalid seek position"
                         );
                         if self.active.is_some() {
+                            self.hold_output();
                             self.start(seconds)?;
                         } else if matches!(self.state.status, Status::Paused | Status::Ended) {
+                            self.held_output = None;
                             self.state.position = seconds;
                             self.state.status = Status::Paused;
                         }
@@ -354,11 +426,12 @@ impl Worker {
                                 .as_ref()
                                 .is_some_and(|route| route.backend == "ASIO")
                             {
-                                return Ok(());
+                                return Ok(true);
                             } else if self.active.is_some() {
                                 let position = self.stop_at_position()?;
                                 self.start(position)?;
                             } else {
+                                self.held_output = None;
                                 self.state.route = None;
                             }
                         }
@@ -414,6 +487,7 @@ impl Worker {
                                     let position = self.stop_at_position()?;
                                     self.start(position)?;
                                 } else {
+                                    self.held_output = None;
                                     self.state.route = None;
                                 }
                             }
@@ -463,7 +537,7 @@ impl Worker {
                 }
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     fn notice(&mut self, error: anyhow::Error) {
@@ -557,11 +631,28 @@ impl Worker {
     }
 
     fn stop_at_position(&mut self) -> Result<f64> {
+        self.held_output = None;
         if let Some(mut active) = self.active.take() {
             active.update_position()?;
             return Ok(active.position());
         }
         Ok(self.state.position)
+    }
+
+    fn hold_output(&mut self) {
+        let Some(active) = self.active.take() else {
+            return;
+        };
+        if active.output.sink.can_reuse()
+            && let Some(track) = &self.track
+        {
+            self.held_output = Some(HeldOutput {
+                output: active.output,
+                format: active.format,
+                device: track.device.clone(),
+                until: Instant::now() + OUTPUT_HANDOFF_TIMEOUT,
+            });
+        }
     }
 
     fn start(&mut self, seconds: f64) -> Result<()> {
@@ -572,7 +663,7 @@ impl Worker {
         self.state.error = None;
         self.publish();
         let track = self.track.as_ref().context("Select a track")?;
-        let active = Playback::open(track, seconds)?;
+        let active = Playback::open(track, seconds, self.held_output.take())?;
         let bypass = active.output.route.bypasses_plugins();
         for plugin in &mut self.plugins {
             if (!bypass || plugin.view.true_peak)
@@ -591,6 +682,7 @@ impl Worker {
 
     fn fail(&mut self, error: anyhow::Error) {
         self.active = None;
+        self.held_output = None;
         self.state.route = None;
         self.state.status = Status::Error;
         self.state.error = Some(format!("{error:#}"));
@@ -663,9 +755,9 @@ impl PlaybackSource {
 }
 
 impl Playback {
-    fn open(track: &Selected, seconds: f64) -> Result<Self> {
+    fn open(track: &Selected, seconds: f64, held: Option<HeldOutput>) -> Result<Self> {
         if dsd::is_dsd(&track.path) {
-            return Self::open_dsd(track, seconds);
+            return Self::open_dsd(track, seconds, held);
         }
         let mut source = Source::open(&track.path)?;
         let mut block = Block::default();
@@ -692,7 +784,7 @@ impl Playback {
                 }
             }
         }
-        let output = track.open_pcm(format, StreamKind::Pcm)?;
+        let output = track.open_pcm(format, StreamKind::Pcm, held)?;
         Self::start_at(
             PlaybackSource::Pcm(Box::new(source)),
             format,
@@ -703,8 +795,11 @@ impl Playback {
         )
     }
 
-    fn open_dsd(track: &Selected, seconds: f64) -> Result<Self> {
+    fn open_dsd(track: &Selected, seconds: f64, mut held: Option<HeldOutput>) -> Result<Self> {
         let file = DsdFile::open(&track.path)?;
+        if track.dsd_mode != DsdMode::Pcm {
+            drop(held.take());
+        }
         let mut fallback = None;
         let direct = match track.dsd_mode {
             DsdMode::Dop => {
@@ -742,7 +837,7 @@ impl Playback {
         let mut output = match direct {
             Some(output) => output,
             None => track
-                .open_pcm(format, StreamKind::DsdPcm)
+                .open_pcm(format, StreamKind::DsdPcm, held)
                 .with_context(|| {
                     fallback
                         .clone()

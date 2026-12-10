@@ -1,6 +1,6 @@
 # Build a Bitstream plugin
 
-Bitstream hosts WebAssembly core modules through Wasmi. An **Analyzer** measures PCM at its position in the active chain. A **DSP** module writes processed samples back to the current buffer, and the next plugin receives those samples. This guide describes ABI version 1 as implemented in [src-tauri/src/plugin.rs](../src-tauri/src/plugin.rs).
+Bitstream hosts WebAssembly core modules through Wasmi on Windows, Linux, and macOS. An **Analyzer** measures PCM at its position in the active chain. A **DSP** module writes processed samples back to the current buffer, and the next plugin receives those samples. The same module binaries and ABI version 1 work across all three platforms. [Host implementation](../src-tauri/src/plugin.rs)
 
 ## Start with an example
 
@@ -12,7 +12,9 @@ cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin
 
 The compiler writes a `.wasm` file beside each `.wat` input. Use the same command with the path to your own WAT file. Other toolchains can emit the same freestanding WebAssembly module if they produce the required exports and memory layout.
 
-The **Plugins** view shows the folder Bitstream watches. The Linux portable build compiles the examples into `plugins/` beside `Bitstream.AppImage`. `Bitstream.exe` launched from the project root finds manually compiled examples in the checkout's `plugins/` directory. Copy the `.wasm` files to the displayed folder when it differs from the compiler output directory. Bitstream discovers files while it is running. Replacing a file updates the available definition for future activations. Remove and reactivate an existing chain entry to test the replacement. [Portable builds](../README.md#build-a-portable-copy)
+The Linux and macOS portable scripts compile the examples automatically and put them in `plugins/` beside `Bitstream.AppImage` or `Bitstream.app`. For the Windows portable build, run the command above and keep the resulting `plugins/` folder beside `Bitstream.exe`. [Portable builds](../README.md#build-a-portable-copy)
+
+The **Plugins** view shows the folder Bitstream watches. The app can also discover the checkout's `plugins/` folder or use `plugins/` in its per-user app data. Copy your `.wasm` files to the displayed folder when it differs from the compiler output directory. Bitstream discovers files while it is running. Replacing a file updates the available definition for future activations. Remove and reactivate an existing chain entry to test the replacement.
 
 ## Module and exports
 
@@ -36,7 +38,7 @@ Emit a WebAssembly core module with zero imports and no start function. The host
 | `peak_histogram_ptr` | `() -> i32` | Supported for existing true-peak analyzers with 1 dB bins. Return the four-byte-aligned byte offset of a separate 1,040-byte histogram buffer. |
 | `finish` | `() -> ()` | Required for a true-peak analyzer. Complete pending measurements at PCM end of stream. |
 | `process` | `(ptr, frames, channels, rate, depth, kind) -> i32` | Accept six `i32` arguments. Return `0` on success. A DSP plugin writes output in place. |
-| `reset` | `() -> ()` | Required for a spectrum or true-peak analyzer and optional otherwise. Clear stream history when playback starts or reopens, including seeks. Spectrum plugins also reset on PCM format changes. Preserve parameter values. |
+| `reset` | `() -> ()` | Required for a spectrum or true-peak analyzer and optional otherwise. Clear stream history when playback starts or seeks, including transitions that reuse an open audio output. Spectrum plugins also reset on PCM format changes. Preserve parameter values. |
 | `meter` | `(index: i32) -> f32` | Required when the UI declares meters. Return the value in the declared display unit. |
 | `set_param` | `(index: i32, value: f32) -> ()` | Required when the UI declares controls. Apply a value to this instance. |
 

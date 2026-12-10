@@ -9,8 +9,10 @@ node_modules/
 /plugins/*.wasm
 /Bitstream.exe
 /Bitstream.AppImage
+/Bitstream.app/
 /.Bitstream.exe.*
 /.Bitstream.AppImage.*
+/.Bitstream.app.*/
 __pycache__/
 
 # Local settings, logs, and shortcuts

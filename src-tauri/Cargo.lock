@@ -211,6 +211,7 @@ dependencies = [
  "alsa-sys",
  "anyhow",
  "base64 0.22.1",
+ "cc",
  "dsd-dst",
  "dsd-file",
  "dsd-pcm",

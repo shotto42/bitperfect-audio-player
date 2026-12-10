@@ -9,6 +9,9 @@ description = "A desktop player for direct PCM and DSD audio"
 [build-dependencies]
 tauri-build = { version = "2", optional = true , features = [] }
 
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1"
+
 [features]
 default = ["desktop"]
 desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-dialog"]

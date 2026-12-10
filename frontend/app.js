@@ -428,6 +428,7 @@ async function refreshDevices(showError = true) {
   } else if (showError) notify(drivers.reason);
   if (mixerEndpoints.status === "fulfilled") {
     system.label = mixerEndpoints.value.directBackend;
+    $("dsd-mode").querySelector('[value="dop"]').disabled = !mixerEndpoints.value.dopAvailable;
     renderEndpointOptions("mixer-devices", "mixer", mixerEndpoints.value.devices, state.mixerDevice, " · OS mixer");
   } else if (showError) notify(mixerEndpoints.reason);
   if (endpoints.status === "fulfilled") {
@@ -682,6 +683,7 @@ async function pollPlayer() {
         state.consumedEnd = snapshot.requestId;
         const following = state.tracks[queueIndex() + 1];
         if (following) startTrack(following);
+        else control("releaseOutput");
       }
     }
   } catch (error) {
@@ -745,7 +747,8 @@ function renderOutputOptions() {
   const asio = state.pcmBackend === "asio";
   const mode = $("dsd-mode");
   mode.querySelector('[value="native"]').hidden = !asio;
-  mode.querySelector('[value="dop"]').hidden = state.pcmBackend !== "system";
+  const dop = mode.querySelector('[value="dop"]');
+  dop.hidden = state.pcmBackend !== "system" || dop.disabled;
   if (mode.querySelector(`[value="${state.dsdMode}"]`)?.hidden !== false) state.dsdMode = "pcm";
   mode.value = state.dsdMode;
   $("asio-settings").hidden = !asio;
