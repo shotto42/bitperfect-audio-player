@@ -442,6 +442,15 @@ fn set_plugin_window_peak_hold(
 }
 
 fn plugins_folder(app: &AppHandle) -> tauri::Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    if let Some(appimage) = std::env::var_os("APPIMAGE")
+        && let Some(parent) = Path::new(&appimage).parent()
+    {
+        let portable = parent.join("plugins");
+        if portable.is_dir() {
+            return Ok(portable);
+        }
+    }
     if let Ok(executable) = std::env::current_exe()
         && let Some(bin) = executable.parent()
     {

@@ -31,7 +31,11 @@ apt_as_root() {
         apt-get "$@"
     else
         sudo apt-get "$@"
-    fi
+    fi || {
+        status=$?
+        printf 'Could not run apt-get %s for the Linux build prerequisites. See the README to install them from a terminal with administrator access, then rerun build-linux.sh.\n' "$1" >&2
+        return "$status"
+    }
 }
 
 if [ -r /etc/debian_version ] && command -v apt-get >/dev/null 2>&1; then
@@ -97,7 +101,10 @@ if ! rust_is_current; then
         curl --proto '=https' --tlsv1.2 -fsS https://sh.rustup.rs -o "$rustup_installer"
         sh "$rustup_installer" -y --profile minimal --default-toolchain stable --no-modify-path
     else
-        rustup toolchain install stable --profile minimal
+        if ! rustup run stable rustc --version >/dev/null 2>&1 ||
+            ! RUSTUP_TOOLCHAIN=stable rust_is_current; then
+            rustup toolchain install stable --profile minimal
+        fi
     fi
     export RUSTUP_TOOLCHAIN=stable
     if ! rust_is_current; then
@@ -106,7 +113,37 @@ if ! rust_is_current; then
     fi
 fi
 
-npm ci --include=dev --no-audit --no-fund
+locked_tauri_version=$(node -p 'require("./package-lock.json").packages["node_modules/@tauri-apps/cli"].version')
+if [ -x node_modules/.bin/tauri ] &&
+    installed_tauri_version=$(node_modules/.bin/tauri --version 2>/dev/null) &&
+    [ "$installed_tauri_version" = "tauri-cli $locked_tauri_version" ]; then
+    printf 'Using installed Tauri CLI %s.\n' "$locked_tauri_version"
+else
+    npm ci --include=dev --include=optional --prefer-offline --no-audit --no-fund
+fi
+
+cargo_target=${CARGO_BUILD_TARGET:-$(rustc -vV | sed -n 's/^host: //p')}
+if cargo fetch --offline --locked --manifest-path "$manifest" --target "$cargo_target" >/dev/null 2>&1; then
+    printf '%s\n' 'Using cached Cargo dependencies.'
+    export CARGO_NET_OFFLINE=true
+fi
+
+set --
+for source in plugins/*.wat; do
+    module=${source%.wat}.wasm
+    if [ ! -s "$module" ] || [ "$source" -nt "$module" ] ||
+        [ src-tauri/examples/compile_plugin.rs -nt "$module" ] ||
+        [ "$manifest" -nt "$module" ] || [ src-tauri/Cargo.lock -nt "$module" ]; then
+        set -- "$@" "$source"
+    fi
+done
+if [ "$#" -gt 0 ]; then
+    printf '%s\n' 'Compiling missing or outdated Bitstream plugins...'
+    cargo run --release --locked --manifest-path "$manifest" --example compile_plugin -- "$@"
+else
+    printf '%s\n' 'Using existing Bitstream plugins.'
+fi
+
 APPIMAGE_EXTRACT_AND_RUN=1 npm run build -- --bundles appimage -- --locked
 
 image=

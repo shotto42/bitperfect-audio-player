@@ -16,7 +16,18 @@ Open `Bitstream.exe` in the repository root. It uses the system WebView2 runtime
 
 ### Linux
 
-Run `sh ./build-linux.sh` from the repository root, then run `./Bitstream.AppImage`. On Debian and Ubuntu, the script uses `apt` for missing system packages, including the FUSE library used by AppImage. On other distributions, install the equivalent Tauri and ALSA development packages, Node.js, and npm first. The script sets up stable Rust with rustup when needed and installs the pinned npm dependencies. [Linux build script](build-linux.sh) · [Tauri AppImage guide](https://v2.tauri.app/distribute/appimage/)
+Run the build and launch the AppImage from the repository root.
+
+```sh
+sh ./build-linux.sh
+./Bitstream.AppImage
+```
+
+On Debian and Ubuntu, the script checks for the system packages and uses `apt` to install any that are missing, including the FUSE library used by AppImage. On other distributions, install the equivalent Tauri and ALSA development packages, Node.js, and npm first. A first build may need network access for missing tools and dependencies. Rebuilds reuse a compatible Rust toolchain, the installed Tauri CLI when its version matches the npm lockfile, and cached Cargo dependencies. [Linux build script](build-linux.sh) · [Tauri AppImage guide](https://v2.tauri.app/distribute/appimage/)
+
+If the script cannot run `apt-get`, open a terminal with administrator access and install the [Linux development packages](#run-from-source), plus `curl`, `file`, `nodejs`, `npm`, and the FUSE 2 package (`libfuse2t64` or `libfuse2`, depending on your release). Then rerun the build script.
+
+The script compiles missing or outdated `.wasm` modules into `plugins/` beside `Bitstream.AppImage`. After launching Bitstream, open **Plugins** to see the six supplied plugins under **Available plugins**. Keep the `plugins/` folder beside the AppImage when moving or sharing the portable build.
 
 When sharing an AppImage, build on the oldest Linux distribution you intend to support. The build host's system libraries affect compatibility with older systems. [AppImage compatibility](https://v2.tauri.app/distribute/appimage/#limitations)
 
@@ -101,7 +112,7 @@ Bitstream also uses `anyhow` for error handling, `serde` and `serde_json` for se
 
 ## Plugins
 
-Select **Plugins** to see available plugins and the path Bitstream watches. Place compatible `.wasm` files in that folder. The list picks up changes while Bitstream is running. A `plugins` folder next to the executable takes precedence. This includes the checkout's `plugins/` folder when you launch `Bitstream.exe` from the project root. Other local executable builds use the checkout's `plugins/` folder when Bitstream finds the project. AppImage builds normally use the `plugins` folder in Bitstream's per-user app data.
+Select **Plugins** to see available plugins and the path Bitstream watches. Place compatible `.wasm` files in that folder. The list picks up changes while Bitstream is running. Bitstream looks for a `plugins` folder beside the AppImage first on Linux, then beside the executable. If neither applies, it uses the checkout's `plugins/` folder when it finds the project, or the `plugins` folder in its per-user app data.
 
 Drag an available plugin to any position in the active chain, or use its **+** button to activate it at the end. Drag active entries to reorder them or use their **×** buttons to remove them. With an active entry focused, Alt+Up and Alt+Down also move it. Replacing or removing a file refreshes the available list while existing active instances continue processing.
 
@@ -109,7 +120,7 @@ PCM flows through up to eight active instances from top to bottom, including DSD
 
 With an active DSP stage, every plugin in the chain receives 32-bit floating-point PCM. A peak above 0 dBFS can pass to the next stage, where you can bring it back within range before output. Bitstream requantizes integer sources to their original bit depth after the last stage. Peaks still above full scale then clip at output. Analyzer-only chains keep the original PCM words.
 
-Compile the supplied True Peak Meter, Variable Loudness, Vectorscope, FFT, Tube Stage, and Gain Control sources into loadable `.wasm` modules in the checkout's `plugins/` folder. Copy them to the folder shown under **Available plugins** if the app watches a different path.
+To compile the supplied True Peak Meter, Variable Loudness, Vectorscope, FFT, Tube Stage, and Gain Control modules manually, run the following command. It writes the `.wasm` modules into the checkout's `plugins/` folder. Copy them to the folder shown under **Available plugins** if the app watches a different path.
 
 ```sh
 cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin -- plugins/true-peak.wat plugins/loudness.wat plugins/vectorscope.wat plugins/fft.wat plugins/tube-stage.wat plugins/gain-control.wat
