@@ -33,6 +33,14 @@ wasmi = { version = "0.46", default-features = false, features = ["std", "simd"]
 dsd-file = { version = "0.1.0", features = ["write"] }
 wat = "1"
 
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+debug = false
+debug-assertions = false
+strip = "symbols"
+
 # Keep audio decoding and WebAssembly processing optimized in development builds.
 [profile.dev.package.dsd-pcm]
 opt-level = 3

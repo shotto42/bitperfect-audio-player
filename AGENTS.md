@@ -11,7 +11,7 @@ Bitstream is a GPLv3-licensed desktop audio player for Windows 11 and Linux. It 
 | Plugin charts | [frontend/plugin-scope.js](frontend/plugin-scope.js), [frontend/plugin-spectrum.js](frontend/plugin-spectrum.js), [frontend/plugin-true-peak.js](frontend/plugin-true-peak.js), [frontend/plugin-transfer-curve.js](frontend/plugin-transfer-curve.js) | Vectorscope trace, FFT bins, true-peak meters and histogram, and tube transfer curve with live driven range |
 | Desktop boundary | [src-tauri/src/desktop.rs](src-tauri/src/desktop.rs), [src-tauri/tauri.conf.json](src-tauri/tauri.conf.json), [src-tauri/capabilities/](src-tauri/capabilities/) | Tauri setup, commands, dialog, folder expansion, window lifecycle, and packaging |
 | Media | [src-tauri/src/media.rs](src-tauri/src/media.rs) | Symphonia demuxing, PCM decoding and seeking, track metadata, DSD ID3 tags and artwork, and a Lofty fallback for WAV and AIFF tags |
-| DSD | [src-tauri/src/dsd.rs](src-tauri/src/dsd.rs), [src-tauri/src/dsd/pcm.rs](src-tauri/src/dsd/pcm.rs) | DSF and DSDIFF parsing, DST decoding, DSD seeking, DoP and native packing, and filtered 24-bit PCM conversion with Rubato resampling |
+| DSD | [src-tauri/src/dsd.rs](src-tauri/src/dsd.rs), [src-tauri/src/dsd/pcm.rs](src-tauri/src/dsd/pcm.rs) | DSD reading, decoding and seeking, DoP and native packing, and filtered 24-bit PCM conversion with Rubato resampling |
 | Playback | [src-tauri/src/player.rs](src-tauri/src/player.rs), [src-tauri/src/player/read_ahead.rs](src-tauri/src/player/read_ahead.rs) | Worker mailbox, playback controls, output changes, bounded read-ahead for DSD-to-PCM conversion, ordered DSP, sink writes, and read-only snapshots |
 | Device output | [src-tauri/src/output/](src-tauri/src/output/) | Common `Sink` and device packing, WASAPI on Windows, ASIO on 64-bit Windows, and ALSA on Linux |
 | Plugin catalog and runtime | [src-tauri/src/plugin_catalog.rs](src-tauri/src/plugin_catalog.rs), [src-tauri/src/plugin.rs](src-tauri/src/plugin.rs) | Folder discovery, module validation, Wasmi instances, PCM chain, and meter/control values |
@@ -21,7 +21,7 @@ Bitstream is a GPLv3-licensed desktop audio player for Windows 11 and Linux. It 
 
 ```text
 PCM file → Symphonia → PCM words → WASM chain → original PCM format → device packing → sink
-DSD file → DSF/DFF read and DST decode as needed
+DSD file → Read and decode DSD as needed
   ├─ PCM conversion → PCM words → WASM chain → device packing → sink
   ├─ DoP carrier → device packing → WASAPI exclusive or raw ALSA
   └─ Packed native DSD → ASIO
@@ -42,7 +42,7 @@ DSD file → DSF/DFF read and DST decode as needed
 - DSD-to-PCM conversion filters and decimates in the source rate family, resamples between rate families when needed, and quantizes to 24-bit PCM before plugins. The output rates are 44.1, 48, 88.2, 96, 176.4, and 192 kHz, with 96 kHz as the default. Preserve frame alignment and duration across seeks and converter drain.
 - DoP uses a 24-bit carrier at one-sixteenth of the DSD rate. Preserve marker phase across blocks and send a valid lead-in on reopen. A rejected carrier falls back to converted PCM with the reason attached to the route. Native ASIO uses the source DSD rate and the negotiated packed-bit order. Native open failures surface as errors. Both successful direct DSD routes bypass the plugin chain.
 - Report the route that actually opened, including any fallback reason. For PCM sources the UI shows **Bit-perfect** on a direct route with no active or buffered DSP. Keep analyzer-only playback sample-exact. Track queued DSP frames until they drain before returning to the Bit-perfect label. DSD routes use the **DoP**, **Native DSD**, and **DSD → PCM** labels.
-- Standard builds include FLAC, ALAC in M4A, AAC-LC in M4A, MP4, and ADTS, WAV, AIFF, MP3, Ogg Vorbis, DSF, and DSDIFF, including DST-compressed DFF. The supported import extensions live in `media::EXTENSIONS`. FFmpeg generates verification fixtures. See the [format and dependency notes](README.md#formats-and-dependencies) for details.
+- Standard builds include FLAC, ALAC in M4A, AAC-LC in M4A, MP4, and ADTS, WAV, AIFF, MP3, Ogg Vorbis, and DSD. The supported import extensions live in `media::EXTENSIONS`. FFmpeg generates verification fixtures. See the [format and dependency notes](README.md#formats-and-dependencies) for details.
 
 ## Plugin integration
 
@@ -79,8 +79,9 @@ node --check frontend/plugin-true-peak.js
 ```
 
 - `npm run build` creates an NSIS installer on Windows or a Debian package on Linux. Use `npm run build -- --no-bundle` for the release executable. Verify portable builds through `build-windows.cmd` or `sh ./build-linux.sh`. Check the first build and a rebuild, then launch the artifact from the project root. Keep generated binaries and AppImages ignored by Git. [Portable builds](README.md#build-a-portable-copy)
+- The portable scripts and Tauri packaging use the same Cargo release profile with level 3 optimization, ThinLTO, one code generation unit per crate, and symbol stripping. Release builds disable debug information and debug assertions and exclude Tauri's WebView inspector. The Windows build script for the Rust crate passes `/DEBUG:NONE` to the MSVC linker for the release executable. [Cargo profile](src-tauri/Cargo.toml) · [Linker configuration](src-tauri/build.rs)
 - Build the Linux AppImage on a Linux host or in a Linux checkout inside WSL2. If running it under WSLg, `APPIMAGE_EXTRACT_AND_RUN=1` allows a startup check without mounting the AppImage. Verify direct ALSA and DAC playback on Linux hardware. [Linux builds under WSL](README.md#linux-builds-under-wsl)
-- Rust tests cover PCM and ASIO packing, DSD conversion and seeking, DoP markers, native DSD bit order, DST frame seeking, nonblocking conversion read-ahead, plugin ordering, instance independence, Wasmi fuel exhaustion, vectorscope transport, and FFT channel separation, DC removal, mode switching, and stale-frame handling. Run the separate [codec fixture suite](README.md#verification) for decoded PCM, seeking, and tag or artwork changes.
+- Rust tests cover PCM and ASIO packing, DSD conversion and seeking, DoP markers, native DSD bit order, nonblocking conversion read-ahead, plugin ordering, instance independence, Wasmi fuel exhaustion, vectorscope transport, and FFT channel separation, DC removal, mode switching, and stale-frame handling. Run the separate [codec fixture suite](README.md#verification) for decoded PCM, seeking, and tag or artwork changes.
 - On hardware, exercise direct PCM and a rejected format on WASAPI or ALSA. For ASIO, exercise sample-preserving PCM, driver-required conversion, and native DSD when the driver supports it. For DoP, verify DAC lock and PCM fallback on an unsupported carrier. Type-checking and hardware playback are separate checks. Use digital loopback capture to compare samples beyond the driver boundary.
 - For main-window layout changes, check the default 1180 × 930 window with an empty queue and with a track selected. Confirm that the sidebar fits with the album and output status visible and that both PCM conversion selectors share the **DSD playback** row. Check that Tab follows the visible order of the playback controls, with **Stop** between **Play/Pause** and **Next track**.
 - For plugin changes, compare analyzers placed before and after a DSP stage and check independent settings in separate windows. Verify plugin bypass on DoP and native DSD when changing the playback chain.

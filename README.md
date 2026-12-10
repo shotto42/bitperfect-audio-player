@@ -6,6 +6,8 @@ Bitstream is a GPLv3-licensed desktop audio player for Windows 11 and Linux. It 
 
 Run the build script for your OS after cloning or pulling the repository. The scripts reuse `src-tauri/target` and place the finished app in the repository root. The first run may download build dependencies and ask you to approve their installation.
 
+Both scripts and `npm run build` use the Cargo release profile with level 3 optimization, thin link-time optimization, and one code generation unit per crate. Release builds strip symbols and disable debug information, debug assertions, and Tauri's WebView inspector. The Windows linker also skips PDB generation. The extra optimization can make the first release build take longer.
+
 ### Windows 11
 
 Double-click `build-windows.cmd` or run `.\build-windows.cmd` from the repository root. The script uses the Rust toolchain in `.tooling/` if present and checks for Rust, Visual Studio C++ Build Tools, the Windows SDK, and WebView2. It uses WinGet to install missing prerequisites. If WinGet is unavailable, install or update **App Installer** from the Microsoft Store. [Windows build script](build-windows.cmd) · [Tauri Windows prerequisites](https://v2.tauri.app/start/prerequisites/#windows)
@@ -56,14 +58,14 @@ The main window starts at 1180 × 930 logical pixels. The **Now playing** panel 
 - Choose a DAC or sound card under **Audio output → Output device**. Windows lists WASAPI endpoints and installed ASIO drivers (64-bit). Linux lists ALSA hardware outputs. On both platforms, use **OS audio mixer** to play through the system mixer. Select **System default · OS mixer** to use the OS default, or select a specific mixer output. Use **Refresh audio devices** after connecting a device. Changing the output during playback reopens the track at its current position.
 - The signal indicator shows the active route and backend, including **Bit-perfect**, **DSP active**, **OS audio mixer**, **OS audio fallback**, or **ASIO PCM conversion** for PCM. The output panel gives the reason when an automatic fallback occurs or an output fails.
 - If an ASIO driver offers only 16-bit PCM, Bitstream plays converted DSD at 16 bits and reports the output depth. To retain all 24 bits of the conversion, choose a format with at least 24 bits in **ASIO settings**. On the Pioneer U‑05, the **32/32 Bits** setting is a compatible choice. [Pioneer ASIO setup](https://www.hysolid.com/howto.html)
-- The play queue shows each track's codec, sample rate, and source bit depth where available.
+- The empty **Play queue** lists supported audio formats below **Browse files**, with **DSD** as a single entry. When you add tracks, the queue shows each track's codec, sample rate, and source bit depth where available.
 
 ### DSD playback
 
-Bitstream plays DSF and DSDIFF (DFF), including DST-compressed DFF. Use **Audio output → DSD playback** to switch modes. Bitstream remembers the output device, DSD mode, and PCM conversion rate. Changing the mode or conversion rate during DSD playback reopens the track at its current position.
+Use **Audio output → DSD playback** to switch modes. Bitstream remembers the output device, DSD mode, and PCM conversion rate. Changing the mode or conversion rate during DSD playback reopens the track at its current position.
 
 - **Convert to PCM** (default) works with all outputs and is used with the OS mixer. It filters ultrasonic noise and converts DSD to 24-bit PCM before the plugin chain. The rate selector defaults to 96 kHz and offers 44.1, 48, 88.2, 96, 176.4, and 192 kHz.
-- **DoP (DSD over PCM)** is available with WASAPI or ALSA. It packs the original DSD bits into a 24-bit carrier and bypasses the plugin chain. The carrier runs at one-sixteenth of the source DSD rate. In the 44.1 kHz family, DSD64 needs 176.4 kHz and DSD128 needs 352.8 kHz. [DoP open standard](https://dsd-guide.com/sites/default/files/white-papers/DoP_openStandard_1v1.pdf)
+- **DoP (DSD over PCM)** is available with WASAPI or ALSA. It packs the original DSD bits into a 24-bit carrier and bypasses the plugin chain. The carrier runs at one-sixteenth of the source DSD rate. [DoP open standard](https://dsd-guide.com/sites/default/files/white-papers/DoP_openStandard_1v1.pdf)
 - **Native DSD (ASIO)** is available when you select an installed ASIO driver in **Output device** on 64-bit Windows. It sends packed DSD directly to the driver and bypasses the plugin chain. For a Pioneer U‑05 on USB, select **Pioneer USB D/A Converter ASIO**. If the driver rejects native DSD or the source rate, Bitstream reports an output error. [Pioneer U-05 drivers](https://www.pioneer-audiovisual.de/eu/firmware_update/206/)
 
 DoP uses WASAPI exclusive on Windows or raw ALSA on Linux. If Bitstream cannot open the carrier, it attempts playback at the selected PCM conversion rate and shows the reason under **Audio output**. Check the DAC's display to confirm that it locks onto DSD.
@@ -87,9 +89,9 @@ Tauri 2 provides the desktop application framework and native file dialogs. Its 
 
 Standard builds use Symphonia to decode FLAC, Apple Lossless (ALAC) in M4A, AAC-LC in M4A, MP4, and ADTS, WAV, AIFF, MP3, and Ogg Vorbis. Without active DSP, Bitstream keeps integer PCM at its original depth. WASAPI and ALSA use their system routes for floating-point audio. ASIO can preserve floating-point samples when the driver provides a floating-point format. [Symphonia](https://github.com/pdeljanov/Symphonia) · [AAC decoder source](https://github.com/pdeljanov/Symphonia/tree/v0.5.5/symphonia-codec-aac) · [AAC patent licensing program](https://www.via-la.com/licensing-programs/aac/)
 
-DSD playback recognizes DSD64, DSD128, DSD256, DSD512, and DSD1024 in the 44.1 kHz and 48 kHz rate families. Playback depends on the decoder, selected mode, and output device. The `dsd-file` crate reads DSF and DSDIFF, `dsd-dst` decodes DST-compressed DSD, and `dsd-pcm` provides PCM conversion and DoP packing. Rubato resamples PCM between the two rate families. [DSD file reader](https://docs.rs/dsd-file) · [DST decoder](https://docs.rs/dsd-dst) · [DSD converter](https://docs.rs/dsd-pcm)
+Bitstream supports DSD playback. It uses `dsd-file` to read DSD, `dsd-pcm` for PCM conversion and DoP packing, and Rubato for PCM resampling. [DSD file reader](https://docs.rs/dsd-file) · [DSD converter](https://docs.rs/dsd-pcm)
 
-Bitstream reads embedded tags and artwork, including ID3 in DSF and DFF. It uses Lofty as a fallback for WAV and AIFF metadata. [Lofty](https://github.com/Serial-ATA/lofty-rs)
+Bitstream reads embedded tags and artwork from DSD and other audio files. It uses Lofty as a fallback for WAV and AIFF metadata. [Lofty](https://github.com/Serial-ATA/lofty-rs)
 
 On Linux, Bitstream uses `alsa`, `alsa-sys`, and `libc` for ALSA output, with PipeWire and PulseAudio available as fallback routes. On Windows, it uses `wasapi` for WASAPI output. For ASIO, it uses `windows` and `windows-registry` to find and open installed drivers, and `rtrb` to buffer audio for the driver callback. [alsa-rs](https://github.com/diwic/alsa-rs) · [wasapi-rs](https://github.com/HEnquist/wasapi-rs)
 
