@@ -140,7 +140,7 @@ input[type="range"] { accent-color: var(--accent); margin: 0; min-width: 0; curs
 .plugin-workspace-heading h1 { font-size: 29px; line-height: 1.1; font-weight: 680; letter-spacing: -.7px; }
 .plugin-workspace-heading h1:focus-visible { outline: none; }
 .plugin-workspace-heading p { color: var(--muted); font-size: 13px; margin-top: 7px; }
-.plugin-lanes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 17px; min-height: 0; }
+.plugin-lanes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr); gap: 17px; min-height: 0; }
 .plugin-lane { background: #1d1e24; border: 1px solid var(--line); border-radius: 11px; display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; }
 .plugin-lane-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 5px 10px; padding: 15px 16px; border-bottom: 1px solid var(--line); }
 .plugin-lane-heading h2 { font-size: 16px; font-weight: 660; }

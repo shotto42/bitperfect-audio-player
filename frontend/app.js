@@ -355,9 +355,9 @@ function renderSignal(snapshot) {
       label = prefix + "Native DSD";
       detail = `${route.dsd.rate / 1_000_000} MHz · Plugins bypassed`;
     } else if (route.dsd?.mode === "dop") {
-      mode = "direct";
+      mode = "dop";
       label = prefix + "DoP";
-      detail = `${rate(route.dsd.rate)} carrier · Plugins bypassed`;
+      detail = `${rate(route.dsd.rate)} carrier · Verify DSD lock on your DAC · Plugins bypassed`;
     } else {
       mode = !route.direct ? "fallback" : snapshot.effectActive ? "effect" : "direct";
       const effect = snapshot.effectActive ? "DSP is processing the PCM signal." : "";
@@ -732,7 +732,7 @@ $("device").addEventListener("change", (event) => {
   }
   renderOutputOptions();
   localStorage.setItem("pcmBackend", state.pcmBackend);
-  localStorage.setItem("dsdMode", state.dsdMode);
+  saveDsdMode();
   updateOutput();
 });
 if (!["pcm", "dop", "native"].includes(state.dsdMode)) state.dsdMode = "pcm";
@@ -745,14 +745,23 @@ renderOutputOptions();
 
 function renderOutputOptions() {
   const asio = state.pcmBackend === "asio";
+  const system = state.pcmBackend === "system";
   const mode = $("dsd-mode");
   mode.querySelector('[value="native"]').hidden = !asio;
   const dop = mode.querySelector('[value="dop"]');
-  dop.hidden = state.pcmBackend !== "system" || dop.disabled;
-  if (mode.querySelector(`[value="${state.dsdMode}"]`)?.hidden !== false) state.dsdMode = "pcm";
+  dop.hidden = !system || !state.device || dop.disabled;
+  if (system) {
+    state.dsdMode = !dop.hidden && localStorage.getItem(`dsdMode:${state.device}`) === "dop" ? "dop" : "pcm";
+  } else if (mode.querySelector(`[value="${state.dsdMode}"]`)?.hidden !== false) {
+    state.dsdMode = "pcm";
+  }
   mode.value = state.dsdMode;
   $("asio-settings").hidden = !asio;
   $("dsd-pcm-output").hidden = state.dsdMode !== "pcm";
+}
+
+function saveDsdMode() {
+  localStorage.setItem("dsdMode", state.dsdMode === "dop" ? "pcm" : state.dsdMode);
 }
 
 function updateOutput() {
@@ -767,8 +776,13 @@ function updateOutput() {
 
 $("dsd-mode").addEventListener("change", (event) => {
   state.dsdMode = event.target.value;
+  if (state.pcmBackend === "system" && state.device) {
+    const key = `dsdMode:${state.device}`;
+    if (state.dsdMode === "dop") localStorage.setItem(key, "dop");
+    else localStorage.removeItem(key);
+  }
   renderOutputOptions();
-  localStorage.setItem("dsdMode", state.dsdMode);
+  saveDsdMode();
   updateOutput();
 });
 pcmRate.addEventListener("change", (event) => {

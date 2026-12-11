@@ -26,7 +26,7 @@ const STATE_INTERVAL: Duration = Duration::from_millis(75);
 const SCOPE_INTERVAL: Duration = Duration::from_millis(30);
 const AUDIO_POLL: Duration = Duration::from_millis(2);
 const OUTPUT_HANDOFF_TIMEOUT: Duration = Duration::from_secs(3);
-const MAX_ACTIVE_PLUGINS: usize = 8;
+const MAX_ACTIVE_PLUGINS: usize = 15;
 
 #[derive(Clone, Copy, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -16,7 +16,7 @@ const peakColor = "#f5b64e";
 
 function logFloor(bitDepth) {
   if (bitDepth === 24) return -160;
-  if (bitDepth === 16) return -140;
+  if ((bitDepth ?? 16) === 16) return -140;
   return defaultFloorDb;
 }
 

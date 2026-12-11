@@ -1,6 +1,6 @@
 # Build a Bitstream plugin
 
-Bitstream hosts WebAssembly core modules through Wasmi on Windows, Linux, and macOS. An **Analyzer** measures PCM at its position in the active chain. A **DSP** module writes processed samples back to the current buffer, and the next plugin receives those samples. The same module binaries and ABI version 1 work across all three platforms. [Host implementation](../src-tauri/src/plugin.rs)
+Bitstream hosts WebAssembly core modules through Wasmi on Windows, Linux, and macOS. The host processes up to 15 active instances in chain order. An **Analyzer** measures PCM at its position in the chain. A **DSP** module writes processed samples back to the current buffer, and the next plugin receives those samples. The same module binaries and ABI version 1 work across all three platforms. [Host implementation](../src-tauri/src/plugin.rs)
 
 ## Start with an example
 
@@ -96,7 +96,7 @@ Set `"spectrum": true` in `bitstream.ui` to add the spectrum display to an analy
 - To enable the channel selector, export `spectrum_channels_ptr`. Reserve room for twice the full bin capacity and keep the channel buffer inside initial memory and disjoint from the PCM and combined buffers. For `N` reported bins, write `N` left bins immediately followed by `N` right bins in the same format as the combined spectrum. Update all three spectra from the same PCM frames.
 - The example analyzes the latest 8,192 frames at **4096** resolution (the default) or 16,384 frames at **8192** resolution. Both use a periodic four-term Blackman–Harris window and subtract the window-weighted mean. The example combines the first two channels by power and mirrors mono. The host displays amplitudes in percent of full scale or in dBFS.
 - The host's **Averaging** control is specific to each active instance. The worker keeps up to 50 spectra and averages the selected number of recent linear amplitudes for each combined, left, and right bin before the display converts them to dBFS or percent. At 0, the display uses the latest spectrum. The worker counts every new spectrum the module returns, and resets its history on a stream reset, an analysis gap, or a bin count change.
-- The frequency axis opens with **Log frequency** enabled. The logarithmic amplitude scale uses the source PCM depth for its floor, including when the chain processes the samples in FP32. For 16-bit PCM it shows −140 to 0 dBFS, and for 24-bit PCM it shows −160 to 0 dBFS. Other PCM formats use a floor of −100 dBFS. Actual noise per bin depends on the window and signal.
+- The frequency axis opens with **Log frequency** enabled. The logarithmic amplitude scale uses the source PCM depth for its floor, including when the chain processes the samples in FP32. It shows −140 to 0 dBFS for 16-bit and floating-point PCM (including decoded MP3), −160 to 0 dBFS for 24-bit PCM, and −100 to 0 dBFS for other integer depths. Actual noise per bin depends on the window and signal.
 
 ### Expose true-peak meters and a histogram
 

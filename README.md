@@ -39,7 +39,7 @@ When sharing an AppImage, build on the oldest Linux distribution you intend to s
 
 ### Linux builds under WSL
 
-Keep the Linux checkout inside Ubuntu's filesystem so npm and Cargo have their own Linux build directories. Run the same Linux build script there. To launch the AppImage without a FUSE mount, run `APPIMAGE_EXTRACT_AND_RUN=1 ./Bitstream.AppImage`. Ubuntu 26.04 under WSL2 has been used to verify building, packaging, and WSLg startup. Use a native Linux system for physical DAC and direct ALSA playback tests. [WSL file storage](https://learn.microsoft.com/en-us/windows/wsl/filesystems)
+Keep the checkout inside the WSL2 distribution's Linux filesystem so npm and Cargo have their own Linux build directories. Run the Linux build script there. With WSLg, run `APPIMAGE_EXTRACT_AND_RUN=1 ./Bitstream.AppImage` to launch without a FUSE mount. Use a native Linux system for physical DAC and direct ALSA playback tests. [WSL file storage](https://learn.microsoft.com/en-us/windows/wsl/filesystems)
 
 ### macOS
 
@@ -137,17 +137,17 @@ The main window starts at 1180 × 930 logical pixels. The **Now playing** panel 
 - Choose a DAC or sound card under **Audio output → Output device**. Windows lists WASAPI endpoints and installed ASIO drivers (64-bit). Linux lists ALSA hardware outputs. macOS lists Core Audio outputs. On all platforms, choose **System default · OS mixer** or a specific **OS audio mixer** output to use system mixing. Use **Refresh audio devices** after connecting a device. Changing the output during playback reopens the track at its current position.
 - The signal indicator shows the active route and backend, including **Bit-perfect**, **DSP active**, **OS audio mixer**, **OS audio fallback**, or **ASIO PCM conversion** for PCM. The output panel gives the reason when an automatic fallback occurs or an output fails.
 - If an ASIO driver offers only 16-bit PCM, Bitstream plays converted DSD at 16 bits and reports the output depth. To retain all 24 bits of the conversion, choose a format with at least 24 bits in **ASIO settings**. On the Pioneer U‑05, the **32/32 Bits** setting is a compatible choice. [Pioneer ASIO setup](https://www.hysolid.com/howto.html)
-- The empty **Play queue** lists supported audio formats below **Browse files**, with **DSD** as a single entry. When you add tracks, the queue shows each track's codec, sample rate, and source bit depth where available.
+- The empty **Play queue** lists DSD, FLAC, ALAC, WAV, AIFF, MP3, AAC-LC, and Ogg Vorbis below **Browse files**. When you add tracks, the queue shows each track's codec, sample rate, and source bit depth where available.
 
 ### DSD playback
 
-Use **Audio output → DSD playback** to switch modes. Bitstream remembers the output device, DSD mode, and PCM conversion rate. Changing the mode or conversion rate during DSD playback reopens the track at its current position.
+Use **Audio output → DSD playback** to switch modes. Bitstream remembers the selected output and PCM conversion rate. Changing the mode or conversion rate during DSD playback reopens the track at its current position.
 
 - **Convert to PCM** (default) works with all outputs and is the DSD route on macOS and with the OS mixer. It filters ultrasonic noise and converts DSD to 24-bit PCM before the plugin chain. The rate selector defaults to 96 kHz and offers 44.1, 48, 88.2, 96, 176.4, and 192 kHz.
-- **DoP (DSD over PCM)** is available with WASAPI or ALSA. It packs the original DSD bits into a 24-bit carrier and bypasses the plugin chain. The carrier runs at one-sixteenth of the source DSD rate. [DoP open standard](https://dsd-guide.com/sites/default/files/white-papers/DoP_openStandard_1v1.pdf)
+- **DoP (DSD over PCM)** is available after you select a named WASAPI or ALSA hardware output. Choose a DAC that supports DoP, then enable it for that device. Bitstream stores the choice per device and uses **Convert to PCM** by default. DoP packs the original DSD bits into a 24-bit carrier at one-sixteenth of the source DSD rate and bypasses the plugin chain. [DoP open standard](https://dsd-guide.com/sites/default/files/white-papers/DoP_openStandard_1v1.pdf)
 - **Native DSD (ASIO)** is available when you select an installed ASIO driver in **Output device** on 64-bit Windows. It sends packed DSD directly to the driver and bypasses the plugin chain. For a Pioneer U‑05 on USB, select **Pioneer USB D/A Converter ASIO**. If the driver rejects native DSD or the source rate, Bitstream reports an output error. [Pioneer U-05 drivers](https://www.pioneer-audiovisual.de/eu/firmware_update/206/)
 
-DoP uses WASAPI exclusive on Windows or raw ALSA on Linux. If Bitstream cannot open the carrier, it attempts playback at the selected PCM conversion rate and shows the reason under **Audio output**. Check the DAC's display to confirm that it locks onto DSD.
+DoP uses WASAPI exclusive on Windows or raw ALSA on Linux. If Bitstream cannot open the carrier, it attempts playback at the selected PCM conversion rate and shows the reason under **Audio output**. When the carrier opens, **Audio output** shows **DoP**, the carrier rate, and a prompt to confirm DSD lock on the DAC.
 
 ### Playback paths
 
@@ -171,7 +171,7 @@ Tauri 2 provides the desktop application framework and native file dialogs. Its 
 
 Standard builds use Symphonia to decode FLAC, Apple Lossless (ALAC) in M4A, AAC-LC in M4A, MP4, and ADTS, WAV, AIFF, MP3, and Ogg Vorbis. Without active DSP, Bitstream keeps integer PCM at its original depth. WASAPI and ALSA use their system routes for floating-point audio. On macOS, select an **OS audio mixer** entry for floating-point files. ASIO can preserve floating-point samples when the driver provides a floating-point format. [Symphonia](https://github.com/pdeljanov/Symphonia) · [AAC decoder source](https://github.com/pdeljanov/Symphonia/tree/v0.5.5/symphonia-codec-aac) · [AAC patent licensing program](https://www.via-la.com/licensing-programs/aac/)
 
-Bitstream supports DSD playback. It uses `dsd-file` to read DSD, `dsd-pcm` for PCM conversion and DoP packing, and Rubato for PCM resampling. [DSD file reader](https://docs.rs/dsd-file) · [DSD converter](https://docs.rs/dsd-pcm)
+Bitstream plays DSF and DSDIFF (`.dff`), including DST-compressed DSDIFF. It uses `dsd-file` to read DSD, `dsd-dst` to decode DST, `dsd-pcm` for PCM conversion and DoP packing, and Rubato for PCM resampling. [DSD file reader](https://docs.rs/dsd-file) · [DSD converter](https://docs.rs/dsd-pcm)
 
 Bitstream reads embedded tags and artwork from DSD and other audio files. It uses Lofty as a fallback for WAV and AIFF metadata. [Lofty](https://github.com/Serial-ATA/lofty-rs)
 
@@ -185,9 +185,11 @@ Bitstream also uses `anyhow` for error handling, `serde` and `serde_json` for se
 
 Select **Plugins** to see available plugins and the path Bitstream watches. Place compatible `.wasm` files in that folder. The list picks up changes while Bitstream is running. Bitstream looks for a `plugins` folder beside the Linux AppImage, macOS app bundle, or executable. It then looks for the checkout's `plugins/` folder and falls back to the `plugins` folder in its per-user app data.
 
-Drag an available plugin to any position in the active chain, or use its **+** button to activate it at the end. Drag active entries to reorder them or use their **×** buttons to remove them. With an active entry focused, Alt+Up and Alt+Down also move it. Replacing or removing a file refreshes the available list while existing active instances continue processing.
+Drag an available plugin to any position in the active chain, or use its **+** button to activate it at the end. Drag active entries to reorder them or use their **×** buttons to remove them. With an active entry focused, Alt+Up and Alt+Down also move it. The plugin lists scroll when they exceed the available height, with the playback controls visible below. Replacing or removing a file refreshes the available list while existing active instances continue processing.
 
-PCM flows through up to eight active instances from top to bottom, including DSD converted to PCM. Analyzers measure the signal at their position and pass it through unchanged. DSP plugins pass their processed output to the next entry. You can add the same plugin multiple times and place separate analyzers before and after a DSP effect. Multiple active copies show matching instance numbers in the chain and in their windows. Each copy keeps its number when you reorder the chain. Double-click an available entry to preview its controls or an active entry to open its live meters and settings in a resizable window. Double-click the active entry again to focus its window. Choose **Back to player** to return to the queue while the plugin windows remain open.
+The chain holds up to 15 active instances and processes PCM, including converted DSD, from top to bottom. Analyzers measure the signal at their position and pass it through unchanged. DSP plugins pass their processed output to the next entry. You can add the same plugin multiple times and place separate analyzers before and after a DSP effect. When multiple copies are active, each copy shows its instance number in the chain and in its window and keeps that number when you reorder the chain.
+
+Double-click an available entry to preview its controls. Double-click an active entry to open or focus its resizable window with live meters and settings. Choose **Back to player** to return to the queue while the plugin windows remain open.
 
 With an active DSP stage, every plugin in the chain receives 32-bit floating-point PCM. A peak above 0 dBFS can pass to the next stage, where you can bring it back within range before output. Bitstream requantizes integer sources to their original bit depth after the last stage. Peaks still above full scale then clip at output. Analyzer-only chains keep the original PCM words.
 
@@ -242,7 +244,7 @@ The axes appear as soon as the window opens. They use the current PCM format whe
 | 4096 | 8,192 | 5.38 Hz | Up to 20 |
 | 8192 | 16,384 | 2.69 Hz | Up to 20 |
 
-Both resolutions use a periodic four-term Blackman–Harris window to reduce leakage from strong tones. Each update computes a fresh FFT over the latest samples, so successive windows can overlap. The amplitude **Log** setting displays dBFS, with a floor of −140 dBFS for 16-bit PCM, −160 dBFS for 24-bit PCM, and −100 dBFS for other PCM formats. The amplitude **Linear** setting displays a percentage of full scale.
+Both resolutions use a periodic four-term Blackman–Harris window to reduce leakage from strong tones. Each update computes a fresh FFT over the latest samples, so successive windows can overlap. The amplitude **Log** setting displays dBFS, with a floor of −140 dBFS for 16-bit and floating-point PCM (including decoded MP3), −160 dBFS for 24-bit PCM, and −100 dBFS for other integer depths. The amplitude **Linear** setting displays a percentage of full scale.
 
 In **Log** amplitude mode, drag the dB labels down to spread out louder levels or up to spread out quieter levels. The other end compresses to keep the full dB range visible. Double-click the dB scale to restore even spacing. You can also focus the scale and use Up and Down to adjust it or Enter to reset it. These adjustments work while the spectrum is frozen.
 
