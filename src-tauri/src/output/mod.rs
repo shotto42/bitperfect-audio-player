@@ -8,7 +8,7 @@ mod asio;
 pub use asio::{control_panel as asio_control_panel, devices as asio_devices, open as open_asio};
 
 pub const ASIO_AVAILABLE: bool = cfg!(all(windows, target_pointer_width = "64"));
-pub const DOP_AVAILABLE: bool = cfg!(any(windows, target_os = "linux"));
+pub const DOP_AVAILABLE: bool = cfg!(any(windows, target_os = "linux", target_os = "macos"));
 
 #[cfg(windows)]
 pub const DIRECT_BACKEND: &str = "WASAPI";

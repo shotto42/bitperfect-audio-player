@@ -115,6 +115,8 @@ typedef struct {
     Float64 saved_rate;
     AudioDeviceIOProcID proc;
     bool owns_hog, restore_format, started;
+    bool dop, dop_phase;
+    unsigned char dop_silence[2][3];
     size_t capacity;
     unsigned char *ring;
     _Atomic uint64_t read, written, discard_through, audio_deadline, last_render;
@@ -234,6 +236,25 @@ static OSStatus verify_direct(const AudioOutput *output) {
     return noErr;
 }
 
+static void render_dop(AudioOutput *output, unsigned char *dest, size_t frames, size_t limit) {
+    DirectOutput *direct = &output->direct;
+    size_t audio_bytes = frames * output->frame_bytes;
+    // Silence may shift the phase at the next ring read. Change marker bytes
+    // only, so the DSD payload and the channel order remain intact.
+    if (frames && dest[2] != direct->dop_silence[direct->dop_phase][2]) {
+        unsigned char mask = direct->dop_silence[0][2] ^ direct->dop_silence[1][2];
+        for (size_t byte = 2; byte < audio_bytes; byte += 3) dest[byte] ^= mask;
+    }
+    direct->dop_phase ^= (frames % 2) != 0;
+    for (size_t frame = frames; frame < limit; ++frame) {
+        for (UInt32 channel = 0; channel < output->channels; ++channel) {
+            memcpy(dest + frame * output->frame_bytes + channel * 3,
+                   direct->dop_silence[direct->dop_phase], 3);
+        }
+        direct->dop_phase = !direct->dop_phase;
+    }
+}
+
 static OSStatus render_direct(AudioObjectID device, const AudioTimeStamp *now,
                               const AudioBufferList *input, const AudioTimeStamp *input_time,
                               AudioBufferList *buffers, const AudioTimeStamp *output_time, void *context) {
@@ -255,8 +276,9 @@ static OSStatus render_direct(AudioObjectID device, const AudioTimeStamp *now,
     if (!buffer->mData || !buffer->mDataByteSize) return noErr;
     uint64_t callback_time = now->mFlags & kAudioTimeStampHostTimeValid ? now->mHostTime : AudioGetCurrentHostTime();
     atomic_store_explicit(&direct->last_render, callback_time, memory_order_relaxed);
-    // HAL pre-clears these output buffers. An underrun therefore adds silence.
+    // HAL pre-clears PCM buffers. DoP needs valid carrier silence instead.
     UInt32 limit = buffer->mDataByteSize / output->frame_bytes;
+    unsigned char *dest = buffer->mData;
     uint64_t read = atomic_load_explicit(&direct->read, memory_order_relaxed);
     uint64_t discard_through = atomic_load_explicit(&direct->discard_through, memory_order_acquire);
     if (read < discard_through) {
@@ -269,7 +291,6 @@ static OSStatus render_direct(AudioObjectID device, const AudioTimeStamp *now,
         size_t start = (size_t)(read % direct->capacity);
         size_t first = direct->capacity - start;
         if (first > frames) first = frames;
-        unsigned char *dest = buffer->mData;
         memcpy(dest, direct->ring + start * output->frame_bytes, first * output->frame_bytes);
         memcpy(dest + first * output->frame_bytes, direct->ring, (frames - first) * output->frame_bytes);
         bool timestamped = output_time->mFlags & kAudioTimeStampHostTimeValid;
@@ -278,6 +299,7 @@ static OSStatus render_direct(AudioObjectID device, const AudioTimeStamp *now,
         atomic_store_explicit(&direct->audio_deadline, timestamp + (uint64_t)ceil(delay), memory_order_relaxed);
         atomic_store_explicit(&direct->read, read + frames, memory_order_release);
     }
+    if (direct->dop) render_dop(output, dest, frames, limit);
     return noErr;
 }
 
@@ -497,12 +519,13 @@ void bitstream_audio_close(AudioOutput *output) {
 }
 
 OSStatus bitstream_audio_open(AudioObjectID device, UInt32 rate, UInt32 channels, UInt32 depth,
-                              UInt32 floating, UInt32 exclusive,
+                              UInt32 floating, UInt32 exclusive, const unsigned char *dop_silence,
                               AudioOutput **result, const char **error) {
     *result = NULL;
     *error = "Invalid Core Audio PCM format";
     if (rate < 100 || !channels || channels > 32 ||
-        (exclusive && (floating || channels > 2 || (depth != 16 && depth != 24 && depth != 32))))
+        (exclusive && (floating || channels > 2 || (depth != 16 && depth != 24 && depth != 32))) ||
+        (dop_silence && (!exclusive || depth != 24)))
         return kAudioDeviceUnsupportedFormatError;
     *error = "Could not allocate the Core Audio output state";
     AudioOutput *output = calloc(1, sizeof(*output));
@@ -511,6 +534,10 @@ OSStatus bitstream_audio_open(AudioObjectID device, UInt32 rate, UInt32 channels
     output->channels = channels;
     output->rate = rate;
     output->exclusive = exclusive != 0;
+    if (dop_silence) {
+        output->direct.dop = true;
+        memcpy(output->direct.dop_silence, dop_silence, sizeof(output->direct.dop_silence));
+    }
     OSStatus status = output->exclusive ? open_direct(output, depth, error) :
         open_shared(output, floating != 0, error);
     if (status) bitstream_audio_close(output);

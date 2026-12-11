@@ -4,6 +4,8 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use dsd_file::DSD_SILENCE;
+use dsd_pcm::dop::MARKERS;
 
 use super::{Device, Encoding, Output, Route, Sink, StreamKind};
 use crate::media::Format;
@@ -22,6 +24,7 @@ unsafe extern "C" {
         depth: u32,
         floating: u32,
         exclusive: u32,
+        dop_silence: *const u8,
         output: *mut *mut c_void,
         error: *mut *const c_char,
     ) -> i32;
@@ -109,9 +112,10 @@ fn resolve<'a>(endpoints: &'a [Endpoint], uid: &str) -> Result<&'a Endpoint> {
 }
 
 pub fn open(format: Format, device_id: &str, stream: StreamKind) -> Result<Output> {
+    let dop = stream == StreamKind::Dop;
     ensure!(
-        stream != StreamKind::Dop,
-        "Core Audio output uses PCM conversion for DSD"
+        !dop || !device_id.is_empty(),
+        "DoP requires a named Core Audio output"
     );
     let endpoints = endpoints()?;
     let endpoint = resolve(&endpoints, device_id)?;
@@ -120,12 +124,17 @@ pub fn open(format: Format, device_id: &str, stream: StreamKind) -> Result<Outpu
         unsafe { bitstream_audio_direct_transport(endpoint.object, &mut direct_transport) };
     check(status, "Could not identify the Core Audio device transport")?;
     if direct_transport == 0 {
-        let mut output = open_endpoint(endpoint, format, false, false)?;
+        ensure!(!dop, "DoP requires exclusive Core Audio output");
+        let mut output = open_endpoint(endpoint, format, false, false, false)?;
         output.route.reason = Some("This Core Audio device uses shared playback.".into());
         return Ok(output);
     }
 
-    open_endpoint(endpoint, format, true, device_id.is_empty()).with_context(|| {
+    let output = open_endpoint(endpoint, format, true, device_id.is_empty(), dop);
+    if dop {
+        return output;
+    }
+    output.with_context(|| {
         format!(
             "{} could not play {}-bit / {} Hz PCM directly. Choose OS audio mixer for shared playback.",
             endpoint.device.name, format.depth, format.rate
@@ -135,7 +144,13 @@ pub fn open(format: Format, device_id: &str, stream: StreamKind) -> Result<Outpu
 
 pub fn open_mixer(format: Format, device_id: &str, stream: StreamKind) -> Result<Output> {
     ensure!(stream != StreamKind::Dop, "DoP requires direct output");
-    open_endpoint(resolve(&endpoints()?, device_id)?, format, false, false)
+    open_endpoint(
+        resolve(&endpoints()?, device_id)?,
+        format,
+        false,
+        false,
+        false,
+    )
 }
 
 fn open_endpoint(
@@ -143,6 +158,7 @@ fn open_endpoint(
     format: Format,
     exclusive: bool,
     follows_default: bool,
+    dop: bool,
 ) -> Result<Output> {
     let encoding = if exclusive {
         ensure!(
@@ -165,7 +181,8 @@ fn open_endpoint(
     };
     let mut raw = ptr::null_mut();
     let mut error = ptr::null();
-    // The native shim owns partial opens and only returns a handle on success.
+    let dop_silence = dop.then(|| MARKERS.map(|marker| [DSD_SILENCE, DSD_SILENCE, marker]));
+    // The shim copies the silence samples and owns partial opens.
     let status = unsafe {
         bitstream_audio_open(
             endpoint.object,
@@ -174,6 +191,9 @@ fn open_endpoint(
             format.depth,
             u32::from(format.floating),
             u32::from(exclusive),
+            dop_silence
+                .as_ref()
+                .map_or(ptr::null(), |samples| samples.as_ptr().cast()),
             &mut raw,
             &mut error,
         )
@@ -185,7 +205,7 @@ fn open_endpoint(
     let sink = CoreAudioSink {
         raw: NonNull::new(raw).context("Core Audio returned no playback stream")?,
         frame_bytes: format.channels as usize * encoding.bytes(),
-        exclusive,
+        reusable: exclusive && !dop,
         follows_default,
     };
     Ok(Output {
@@ -208,7 +228,7 @@ fn open_endpoint(
 struct CoreAudioSink {
     raw: NonNull<c_void>,
     frame_bytes: usize,
-    exclusive: bool,
+    reusable: bool,
     follows_default: bool,
 }
 
@@ -244,11 +264,11 @@ impl Sink for CoreAudioSink {
     }
 
     fn can_reuse(&self) -> bool {
-        self.exclusive
+        self.reusable
     }
 
     fn prepare_reuse(&mut self) -> bool {
-        self.exclusive
+        self.reusable
             && unsafe { bitstream_audio_reuse(self.raw.as_ptr(), u32::from(self.follows_default)) }
                 == 0
     }

@@ -824,6 +824,9 @@ document.addEventListener("keydown", (event) => {
 
 renderQueue();
 if (tau) {
+  report(invoke("aac_enabled").then((enabled) => {
+    $("aac-format").hidden = !enabled;
+  }));
   refreshDevices(false);
   pollPlayer();
   report(tau.webview.getCurrentWebview().onDragDropEvent(({ payload }) => {

@@ -38,6 +38,11 @@ async fn blocking<T: Send + 'static>(
 }
 
 #[tauri::command]
+fn aac_enabled() -> bool {
+    cfg!(feature = "aac")
+}
+
+#[tauri::command]
 async fn pick_files(app: AppHandle) -> Reply<Vec<PathBuf>> {
     blocking(move || {
         Ok(app
@@ -502,6 +507,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            aac_enabled,
             pick_files,
             inspect_files,
             track_artwork,

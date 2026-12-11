@@ -1,6 +1,12 @@
 #!/bin/sh
 set -eu
 
+case "$#:${1-}" in
+    0:) build_aac=false ;;
+    1:--aac) build_aac=true ;;
+    *) printf 'Usage: %s [--aac]\n' "$0" >&2; exit 2 ;;
+esac
+
 if [ "$(uname -s)" != Darwin ]; then
     printf '%s\n' 'Run this script on macOS.' >&2
     exit 1
@@ -88,7 +94,9 @@ else
     printf '%s\n' 'Using existing Bitstream plugins.'
 fi
 
-npm run build -- --target "$cargo_target" --bundles app -- --locked
+set -- --target "$cargo_target" --bundles app
+if [ "$build_aac" = true ]; then set -- "$@" --features aac; fi
+npm run build -- "$@" -- --locked
 bundle="$CARGO_TARGET_DIR/$cargo_target/release/bundle/macos/Bitstream.app"
 if [ ! -x "$bundle/Contents/MacOS/bitstream-player" ]; then
     printf 'No app bundle was produced at %s.\n' "$bundle" >&2

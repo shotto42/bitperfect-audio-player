@@ -1,6 +1,12 @@
 #!/bin/sh
 set -eu
 
+case "$#:${1-}" in
+    0:) build_aac=false ;;
+    1:--aac) build_aac=true ;;
+    *) printf 'Usage: %s [--aac]\n' "$0" >&2; exit 2 ;;
+esac
+
 if [ "$(uname -s)" != Linux ]; then
     printf '%s\n' 'Run this script on Linux.' >&2
     exit 1
@@ -144,7 +150,9 @@ else
     printf '%s\n' 'Using existing Bitstream plugins.'
 fi
 
-APPIMAGE_EXTRACT_AND_RUN=1 npm run build -- --bundles appimage -- --locked
+set -- --bundles appimage
+if [ "$build_aac" = true ]; then set -- "$@" --features aac; fi
+APPIMAGE_EXTRACT_AND_RUN=1 npm run build -- "$@" -- --locked
 
 image=
 for candidate in "$CARGO_TARGET_DIR/release/bundle/appimage/"*.AppImage; do

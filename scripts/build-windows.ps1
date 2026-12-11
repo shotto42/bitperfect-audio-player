@@ -1,5 +1,12 @@
 $ErrorActionPreference = 'Stop'
 
+$cargoFeatures = 'tauri/custom-protocol'
+if ($args.Count -eq 1 -and $args[0] -ceq '--aac') {
+    $cargoFeatures += ',aac'
+} elseif ($args.Count -ne 0) {
+    throw 'Usage: build-windows.cmd [--aac]'
+}
+
 $root = Split-Path -Parent $PSScriptRoot
 $manifest = Join-Path $root 'src-tauri\Cargo.toml'
 $minimumRust = [version]((Select-String -LiteralPath $manifest -Pattern '^rust-version = "([^"]+)"$').Matches[0].Groups[1].Value)
@@ -86,7 +93,7 @@ try {
         if (!(Test-Rust)) { throw "Bitstream requires Rust $minimumRust or newer. Put the rustup tools on PATH and retry." }
     }
 
-    cargo build --release --locked --manifest-path $manifest --features tauri/custom-protocol
+    cargo build --release --locked --manifest-path $manifest --features $cargoFeatures
     if ($LASTEXITCODE -ne 0) { throw 'Bitstream could not build.' }
 
     $source = Join-Path $env:CARGO_TARGET_DIR 'release\bitstream-player.exe'

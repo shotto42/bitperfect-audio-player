@@ -30,8 +30,22 @@ use symphonia_metadata::id3v2::Id3v2Reader;
 use crate::dsd::{self, DsdFile};
 
 pub const EXTENSIONS: &[&str] = &[
-    "flac", "m4a", "alac", "wav", "wave", "aiff", "aif", "aifc", "mp3", "ogg", "oga", "mp4", "dsf",
-    "dff", "aac",
+    "flac",
+    "m4a",
+    "alac",
+    "wav",
+    "wave",
+    "aiff",
+    "aif",
+    "aifc",
+    "mp3",
+    "ogg",
+    "oga",
+    "mp4",
+    "dsf",
+    "dff",
+    #[cfg(feature = "aac")]
+    "aac",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -544,19 +558,40 @@ mod tests {
                 }
             }
         }
-        for extension in ["mp3", "ogg", "aac"] {
+        for extension in [
+            "mp3",
+            "ogg",
+            #[cfg(feature = "aac")]
+            "aac",
+        ] {
             let (format, decoded) = decode(&root.join(format!("lossy.{extension}")));
             assert!(format.floating && format.rate == 48_000 && !decoded.is_empty());
         }
-        let aac_m4a = root.join("aac-lc.m4a");
-        let (format, decoded) = decode(&aac_m4a);
-        assert!(format.floating && format.rate == 48_000 && !decoded.is_empty());
-        assert_eq!(inspect(&aac_m4a).unwrap().codec, "AAC");
+
+        assert_eq!(EXTENSIONS.contains(&"aac"), cfg!(feature = "aac"));
+        #[cfg(feature = "aac")]
+        {
+            let aac_m4a = root.join("aac-lc.m4a");
+            let (format, decoded) = decode(&aac_m4a);
+            assert!(format.floating && format.rate == 48_000 && !decoded.is_empty());
+            assert_eq!(inspect(&aac_m4a).unwrap().codec, "AAC");
+        }
+        #[cfg(not(feature = "aac"))]
+        for name in ["lossy.aac", "aac-lc.m4a"] {
+            let path = root.join(name);
+            assert!(path.is_file(), "Missing fixture {name}");
+            assert!(
+                inspect(&path).is_err(),
+                "Imported unsupported AAC file {name}"
+            );
+        }
+
         for name in [
             "lossless-24.flac",
             "lossless-24.m4a",
             "tagged.wav",
             "tagged.aiff",
+            #[cfg(feature = "aac")]
             "aac-lc.m4a",
         ] {
             let tagged = root.join(name);
