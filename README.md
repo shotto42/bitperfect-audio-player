@@ -322,7 +322,7 @@ Check the backend shown in Bitstream and the format reported by the DAC while pl
 |---|---|
 | Windows | Check WASAPI exclusive output and shared fallback on a rejected format. With an ASIO driver, check sample-preserving PCM, driver-required conversion, and native DSD if advertised. Confirm DAC lock and PCM fallback for DoP. |
 | Linux | Check raw ALSA output and fallback to the system mixer on a rejected format. Confirm DAC lock and PCM fallback for DoP. |
-| macOS | Check the exact source rate and bit depth in exclusive Core Audio, including 32-bit integer PCM when supported. Check that the DAC stays open across matching track changes and seeks, and that queue completion, Stop, and Quit restore the previous rate in Audio MIDI Setup. Try an unsupported PCM format to verify the direct output error. With a DoP-capable DAC, confirm DSD lock when starting and seeking, PCM fallback at an unsupported carrier rate, and device format restoration on Stop. |
+| macOS | Check the exact source rate and bit depth in exclusive Core Audio |
 
 ## License
 
