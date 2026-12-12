@@ -4,9 +4,9 @@ Bitstream is a GPLv3-licensed desktop audio player for Windows, Linux, and macOS
 
 - **Bit-perfect playback** preserves the original PCM samples when you use a compatible direct output with DSP inactive. All three platforms also support playback through the OS audio mixer.
 - **Lossless and lossy playback** covers FLAC, Apple Lossless (ALAC), WAV, AIFF, Direct Stream Digital (DSD), MP3, and Ogg Vorbis. AAC-LC is available as a build option.
-- **WebAssembly plugins** include analyzers for peaks, stereo imaging, and frequency content, plus DSP effects for gain, loudness, and tube emulation.
+- **WebAssembly plugins** include analyzers for peaks, stereo imaging, and frequency content, plus DSP effects for gain, loudness, tube emulation, and room correction.
 
-![Bitstream with all six plugin windows open](docs/all_plugins.jpg)
+![Bitstream with six plugin windows open](docs/all_plugins.jpg)
 
 ## Play music
 
@@ -108,6 +108,18 @@ The **Mid / Side transfer** slider starts at **Center**, where it leaves the ste
 
 ![Gain Control plugin window](docs/Gain%20Control.jpg)
 
+### Room Correction EQ
+
+Use **Room Correction EQ** to reduce bass peaks caused by room resonances. Double-click the active plugin and choose **Load** to open a JSON preset from Room Modes Analyzer, or start with the three bands at 0 dB. The orange curve shows their combined response from 0 to 400 Hz.
+
+![Room Correction EQ showing three cuts at 63, 150.5, and 251 Hz](docs/room_correction_eq.jpg)
+
+- Drag a numbered handle horizontally to set its frequency (20–400 Hz) and vertically to set its gain (−18 to 0 dB).
+- Scroll over a handle or its readout to adjust Q (0.5–20). Higher Q narrows the cut. Hold Shift to change Q in steps of 1 instead of 0.1.
+- Select a band and use Left/Right for frequency, Up/Down for gain, and Page Up/Down for Q. Press Delete to return that band to 0 dB.
+
+Check **Bypass** to hear the signal without room correction. Clear it to restore the correction. **Save** writes all three bands to a version 1 JSON preset compatible with Room Modes Analyzer. The preset omits the bypass setting.
+
 ### Variable Loudness
 
 Open **Variable Loudness** from the active chain, set your listening volume, then raise **Strength** to give the bass more weight. The slider sets the bass lift relative to the midrange from 0 to 8 dB in 0.5 dB steps. **Bass only** is the default. **Bass + treble** also adds a gentle treble lift equal to one quarter of Strength. At 8 dB, that gives up to 2 dB of treble lift relative to the midrange.
@@ -197,10 +209,10 @@ Run `npm run build` to create a macOS app bundle.
 
 ### Compile the supplied plugins
 
-To compile the supplied True Peak Meter, Variable Loudness, Vectorscope, FFT, Tube Stage, and Gain Control modules manually, run the following command. It writes the `.wasm` modules into the checkout's `plugins/` folder. Copy them to the folder shown under **Available plugins** if the app watches a different path.
+To compile the supplied True Peak Meter, Variable Loudness, Vectorscope, FFT, Tube Stage, Gain Control, and Room Correction EQ modules manually, run the following command. It writes the `.wasm` modules into the checkout's `plugins/` folder. Copy them to the folder shown under **Available plugins** if the app watches a different path.
 
 ```sh
-cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin -- plugins/true-peak.wat plugins/loudness.wat plugins/vectorscope.wat plugins/fft.wat plugins/tube-stage.wat plugins/gain-control.wat
+cargo run --locked --manifest-path src-tauri/Cargo.toml --example compile_plugin -- plugins/true-peak.wat plugins/loudness.wat plugins/vectorscope.wat plugins/fft.wat plugins/tube-stage.wat plugins/gain-control.wat plugins/room-correction.wat
 ```
 
 ### Reclaim build space
@@ -242,7 +254,7 @@ On Debian and Ubuntu, the script checks for the system packages and uses `apt` t
 
 If the script cannot run `apt-get`, open a terminal with administrator access and install the [Linux development packages](#linux-from-source), plus `curl`, `file`, `nodejs`, `npm`, and the FUSE 2 package (`libfuse2t64` or `libfuse2`, depending on your release). Then rerun the build script.
 
-The script compiles missing or outdated `.wasm` modules into `plugins/` beside `Bitstream.AppImage`. After launching Bitstream, open **Plugins** to see the six supplied plugins under **Available plugins**. Keep the `plugins/` folder beside the AppImage when moving or sharing the portable build.
+The script compiles missing or outdated `.wasm` modules into `plugins/` beside `Bitstream.AppImage`. After launching Bitstream, open **Plugins** to see the seven supplied plugins under **Available plugins**. Keep the `plugins/` folder beside the AppImage when moving or sharing the portable build.
 
 When sharing an AppImage, build on the oldest Linux distribution you intend to support. The build host's system libraries affect compatibility with older systems. [AppImage compatibility](https://v2.tauri.app/distribute/appimage/#limitations)
 
@@ -290,6 +302,7 @@ cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-features --all-
 cargo test --locked --manifest-path src-tauri/Cargo.toml --all-features
 node --check frontend/app.js
 node --check frontend/plugin-interface.js
+node --check frontend/plugin-room-eq.js
 node --check frontend/plugin-window.js
 node --check frontend/plugin-transfer-curve.js
 node --check frontend/plugin-scope.js

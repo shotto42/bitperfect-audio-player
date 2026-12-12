@@ -456,3 +456,26 @@ body.scope-window { background: #171d1c; }
   .queue-columns span:nth-child(4) { grid-column: 3; }
   .track-format { gap: 4px; }
 }
+
+.plugin-window-main:has(.room-eq) { max-width: none; }
+.room-eq { display: block; width: 100%; height: auto; overflow: visible; touch-action: none; }
+.room-eq line { stroke: #454750; }
+.room-eq-plot { position: relative; user-select: none; margin: 18px 26px 38px 54px; }
+.room-eq-plot span { position: absolute; color: #c1c3cc; font: 13px system-ui; white-space: nowrap; }
+.room-eq-db { right: calc(100% + 7px); transform: translateY(-50%); }
+.room-eq-hz { top: calc(100% + 12px); transform: translateX(-50%); }
+.room-eq-point { position: absolute; transform: translate(-50%, -50%); touch-action: none; cursor: grab; width: 22px; height: 22px; border-radius: 50%; padding: 0; color: #ffbf78; background: #231e18; border: 2px solid #ffbf78; font: 600 12px "Segoe UI", sans-serif; }
+.room-eq-point.active, .room-eq-point:hover { background: #ffbf78; color: #271c0c; z-index: 1; }
+.room-eq-point:active { cursor: grabbing; }
+.room-eq-toolbar, .room-eq-bands, .room-eq-actions { display: flex; gap: .45rem; }
+.room-eq-toolbar { flex-wrap: wrap; align-items: center; margin-block: .6rem; }
+.room-eq-bands { flex: 1 1 630px; }
+.room-eq-bypass { width: fit-content; margin: 0 0 0 auto; }
+.room-eq-bands button, .room-eq-actions button { border: 1px solid #394451; border-radius: 7px; color: #d5dfe9; }
+.room-eq-actions button { width: 92px; height: 42px; background: #28333f; font: 13px "Segoe UI", sans-serif; }
+.room-eq-actions button:hover { background: #354454; }
+.room-eq-actions button:disabled { opacity: .3; }
+.room-eq-bands button { flex: 1; min-height: 42px; padding: 0 4px; background: transparent; font: 13px Consolas, monospace; }
+.room-eq-bands button b { color: #ffbf78; margin-right: 8px; }
+.room-eq-bands button span { white-space: pre-wrap; }
+.room-eq-bands button[aria-pressed="true"] { border-color: #d39751; background: #312a23; }

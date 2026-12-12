@@ -4,6 +4,8 @@ import { mountSpectrum } from "./plugin-spectrum.js";
 import { mountTruePeak } from "./plugin-true-peak.js";
 import { mountTransferCurve } from "./plugin-transfer-curve.js";
 
+import { mountRoomEq } from "./plugin-room-eq.js";
+
 const charts = new WeakMap();
 
 export function pluginCategory(plugin) {
@@ -35,6 +37,9 @@ export function mountPluginInterface(panel, error, plugin, onChange, readPeakLev
   charts.get(panel)?.dispose();
   charts.delete(panel);
   panel.replaceChildren();
+  if (plugin.name === "Room Correction EQ" && [9, 10].includes(plugin.controls.length)) {
+    return mountRoomEq(panel, error, plugin, onChange);
+  }
   const scope = plugin.scope ? mountScope(panel, !onChange) : null;
   const spectrum = plugin.spectrum ? mountSpectrum(panel, {
     preview: !onChange,

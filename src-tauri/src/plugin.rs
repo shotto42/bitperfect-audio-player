@@ -31,7 +31,7 @@ const MAX_CHANNELS: usize = 32;
 const PCM_WORD_SCALE: f32 = 2_147_483_648.0;
 const MAX_MODULE_BYTES: u64 = 512 * 1024;
 const MAX_MEMORY: usize = 4 * 1024 * 1024;
-const MAX_UI_ITEMS: usize = 8;
+const MAX_CONTROLS: usize = 10;
 const MAX_CONTROL_CHOICES: usize = 16;
 const TRANSFER_CURVE_POINTS: usize = 257;
 const QUARTER_DB_HISTOGRAM_BINS: usize = 254;
@@ -320,7 +320,7 @@ impl PluginDefinition {
                 serde_json::from_slice(section.data()).context("Invalid bitstream.ui interface")?;
         }
         ensure!(
-            panel.meters.len() <= MAX_UI_ITEMS && panel.controls.len() <= MAX_UI_ITEMS,
+            panel.meters.len() <= 8 && panel.controls.len() <= MAX_CONTROLS,
             "Too many plugin interface elements"
         );
         ensure!(
@@ -346,7 +346,7 @@ impl PluginDefinition {
                 "Invalid meter range"
             );
         }
-        let mut linked_sliders = [false; MAX_UI_ITEMS];
+        let mut linked_sliders = [false; MAX_CONTROLS];
         for control in &panel.controls {
             ensure!(
                 control.min.is_finite()
@@ -1091,6 +1091,50 @@ mod tests {
     fn gain_control_definition() -> PluginDefinition {
         let module = wat::parse_str(include_str!("../../plugins/gain-control.wat")).unwrap();
         PluginDefinition::from_bytes(&module, "gain-control").unwrap()
+    }
+
+    #[test]
+    fn room_eq_runs_reference_cut_with_independent_channels() {
+        let module = wat::parse_str(include_str!("../../plugins/room-correction.wat")).unwrap();
+        let definition = PluginDefinition::from_bytes(&module, "room-correction").unwrap();
+        let mut plugin = definition.instantiate().unwrap();
+        let format = Format { rate: 48000, depth: 32, floating: true, ..PCM };
+        let mut output = Vec::new();
+        plugin.run(&[0; 2], format, &mut output).unwrap();
+        for (index, value) in [63.0, -6.0, 7.0].into_iter().enumerate() {
+            plugin.set_param(index, value).unwrap();
+        }
+        let mut peak = 0.0_f32;
+        for block in 0..96 {
+            let input = (0..512).flat_map(|frame| {
+                let t = (block * 512 + frame) as f64 / 48000.0;
+                let x = (std::f64::consts::TAU * 63.0 * t).sin() as f32;
+                [x.to_bits() as i32, 0]
+            }).collect::<Vec<_>>();
+            output.clear();
+            plugin.run(&input, format, &mut output).unwrap();
+            for frame in output.chunks_exact(2) {
+                assert_eq!(frame[1], 0);
+                if block > 80 {
+                    peak = peak.max(f32::from_bits(frame[0] as u32).abs());
+                }
+            }
+        }
+        assert!((peak - 0.501187).abs() < 0.00001);
+
+        let input = vec![0.25_f32.to_bits() as i32; BLOCK_FRAMES * 2];
+        plugin.set_param(9, 1.0).unwrap();
+        for _ in 0..3 {
+            output.clear();
+            plugin.run(&input, format, &mut output).unwrap();
+        }
+        assert_eq!(output, input);
+        assert_eq!(plugin.view.controls[1].value, -6.0);
+        plugin.set_param(9, 0.0).unwrap();
+        output.clear();
+        plugin.run(&input, format, &mut output).unwrap();
+        assert_eq!(output[0], input[0]);
+        assert_ne!(output, input);
     }
 
     #[test]

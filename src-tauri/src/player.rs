@@ -194,7 +194,7 @@ impl Player {
             plugin: plugin.clone(),
             stage: index + 1,
             playing: snapshot.status == Status::Playing && !snapshot.bypasses_plugins(),
-            spectrum_format: snapshot.spectrum_format.filter(|_| plugin.spectrum),
+            spectrum_format: snapshot.spectrum_format.filter(|_| plugin.spectrum || plugin.name == "Room Correction EQ"),
         })
     }
 

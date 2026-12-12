@@ -43,6 +43,18 @@ fn aac_enabled() -> bool {
 }
 
 #[tauri::command]
+async fn save_room_eq(app: AppHandle, preset: String) -> Reply<()> {
+    blocking(move || {
+        if let Some(file) = app.dialog().file().add_filter("EQ preset", &["json"])
+            .set_file_name("room-modes.json").blocking_save_file()
+        {
+            fs::write(file.into_path()?, preset)?;
+        }
+        Ok(())
+    }).await
+}
+
+#[tauri::command]
 async fn pick_files(app: AppHandle) -> Reply<Vec<PathBuf>> {
     blocking(move || {
         Ok(app
@@ -306,6 +318,8 @@ async fn open_plugin_window(
 
     let (width, height, min_width, min_height) = if plugin.plugin.scope {
         (610.0, 650.0, 345.0, 375.0)
+    } else if plugin.plugin.name == "Room Correction EQ" {
+        (900.0, 540.0, 395.0, 350.0)
     } else if plugin.plugin.spectrum {
         (960.0, 440.0, 345.0, 315.0)
     } else if plugin.plugin.true_peak {
@@ -508,6 +522,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             aac_enabled,
+            save_room_eq,
             pick_files,
             inspect_files,
             track_artwork,
