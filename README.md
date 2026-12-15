@@ -2,6 +2,8 @@
 
 Bitstream is a GPLv3-licensed desktop audio player for Windows, Linux, and macOS.
 
+[Bitstream project page on WordPress](https://hotto.de/software-hardware/bitstream/)
+
 - **Bit-perfect playback** preserves the original PCM samples when you use a compatible direct output with DSP inactive. All three platforms also support playback through the OS audio mixer.
 - **Lossless and lossy playback** covers FLAC, Apple Lossless (ALAC), WAV, AIFF, Direct Stream Digital (DSD), MP3, and Ogg Vorbis. AAC-LC is available as a build option.
 - **WebAssembly plugins** include analyzers for peaks, stereo imaging, and frequency content, plus DSP effects for gain, loudness, tube emulation, and room correction.
