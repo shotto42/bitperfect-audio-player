@@ -110,7 +110,7 @@ The **Mid / Side transfer** slider starts at **Center**, where it leaves the ste
 
 ### Room Correction EQ
 
-Use **Room Correction EQ** to reduce bass peaks caused by room resonances. Double-click the active plugin and choose **Load** to open a JSON preset from Room Modes Analyzer, or start with the three bands at 0 dB. The orange curve shows their combined response from 0 to 400 Hz.
+Use **Room Correction EQ** to reduce bass peaks caused by room resonances. You can start with all three bands at 0 dB or load a preset based on measurements of your room. The orange curve shows the combined response of the three bands from 0 to 400 Hz.
 
 ![Room Correction EQ showing three cuts at 63, 150.5, and 251 Hz](docs/room_correction_eq.jpg)
 
@@ -119,6 +119,12 @@ Use **Room Correction EQ** to reduce bass peaks caused by room resonances. Doubl
 - Select a band and use Left/Right for frequency, Up/Down for gain, and Page Up/Down for Q. Press Delete to return that band to 0 dB.
 
 Check **Bypass** to hear the signal without room correction. Clear it to restore the correction. **Save** writes all three bands to a version 1 JSON preset compatible with Room Modes Analyzer. The preset omits the bypass setting.
+
+#### Create a preset with Room Modes Analyzer
+
+[Room Modes Analyzer](https://github.com/shotto42/room_modes_analyzer) measures your room’s frequency response and generates filter settings for all three bands. Choose **Save** in the analyzer to export a JSON preset. In Bitstream, double-click the active **Room Correction EQ** plugin, choose **Load**, and select the saved file.
+
+![Room Modes Analyzer showing the original frequency response, the response with EQ, and three suggested bass cuts](docs/room_analyzer.jpg)
 
 ### Variable Loudness
 
